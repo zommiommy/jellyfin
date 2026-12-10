@@ -83,5 +83,50 @@ public enum VideoUpscalingMode
     /// <summary>
     /// Apply NVIDIA RTX Video Super Resolution Q at ultra quality.
     /// </summary>
-    NvidiaVsrQUltra = 15
+    NvidiaVsrQUltra = 15,
+
+    /// <summary>
+    /// Apply LS1 balanced upscaling.
+    /// </summary>
+    Ls1Balanced = 16,
+
+    /// <summary>
+    /// Apply LS1 performance upscaling.
+    /// </summary>
+    Ls1Performance = 17,
+
+    /// <summary>
+    /// Apply NVIDIA Image Scaling.
+    /// </summary>
+    Nis = 18,
+
+    /// <summary>
+    /// Apply Snapdragon Game Super Resolution.
+    /// </summary>
+    Sgsr = 19,
+
+    /// <summary>
+    /// Apply bicubic upscaling with contrast adaptive sharpening.
+    /// </summary>
+    BicubicCas = 20,
+
+    /// <summary>
+    /// Apply xBR pixel-art upscaling.
+    /// </summary>
+    Xbr = 21,
+
+    /// <summary>
+    /// Apply sharp bilinear upscaling.
+    /// </summary>
+    SharpBilinear = 22,
+
+    /// <summary>
+    /// Scale by an integer factor and pad to the target dimensions.
+    /// </summary>
+    Integer = 23,
+
+    /// <summary>
+    /// Apply nearest-neighbor upscaling.
+    /// </summary>
+    NearestNeighbor = 24
 }

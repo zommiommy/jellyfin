@@ -643,7 +643,7 @@ namespace MediaBrowser.Model.Dlna
             playlistItem.AudioCodecs = ContainerHelper.Split(directPlayProfile?.AudioCodec);
         }
 
-        private StreamInfo BuildVideoItem(MediaSourceInfo item, MediaOptions options)
+        private StreamInfo? BuildVideoItem(MediaSourceInfo item, MediaOptions options)
         {
             ArgumentNullException.ThrowIfNull(item);
 
@@ -660,6 +660,11 @@ namespace MediaBrowser.Model.Dlna
                 Width = options.VideoUpscalingWidth,
                 Height = options.VideoUpscalingHeight,
                 VideoUpscalingMode = options.VideoUpscalingMode,
+                VideoFrameGeneration = options.VideoFrameGeneration,
+                VideoFrameGenerationMultiplier = options.VideoFrameGenerationMultiplier,
+                VideoFrameGenerationTargetFramerate = options.VideoFrameGenerationTargetFramerate,
+                VideoFrameGenerationFlowScale = options.VideoFrameGenerationFlowScale,
+                VideoFrameGenerationPerformance = options.VideoFrameGenerationPerformance,
                 VideoTrueHdr = options.VideoTrueHdr,
                 VideoTrueHdrPeakBrightness = options.VideoTrueHdrPeakBrightness,
                 VideoTrueHdrContrast = options.VideoTrueHdrContrast,
@@ -714,10 +719,28 @@ namespace MediaBrowser.Model.Dlna
             }
 
             var videoStream = item.VideoStream;
+            var generating = options.VideoFrameGeneration != VideoFrameGenerationMode.None;
+            var sourceFps = videoStream?.ReferenceFrameRate;
+            var generatedFps = VideoFrameGenerationHelper.GetOutputFramerate(
+                options.VideoFrameGeneration,
+                options.VideoFrameGenerationMultiplier,
+                options.VideoFrameGenerationTargetFramerate,
+                sourceFps);
+            if (generating && (!item.SupportsTranscoding || !generatedFps.HasValue
+                || VideoFrameGenerationHelper.Validate(
+                    options.VideoFrameGeneration,
+                    options.VideoFrameGenerationMultiplier,
+                    options.VideoFrameGenerationTargetFramerate,
+                    options.VideoFrameGenerationFlowScale,
+                    sourceFps) is not null))
+            {
+                return null;
+            }
 
             var bitrateLimitExceeded = IsBitrateLimitExceeded(item, options.GetMaxBitrate(false) ?? 0);
-            var isEligibleForDirectPlay = !options.VideoTrueHdr && options.EnableDirectPlay && (options.ForceDirectPlay || !bitrateLimitExceeded);
-            var isEligibleForDirectStream = !options.VideoTrueHdr && options.EnableDirectStream && (options.ForceDirectStream || !bitrateLimitExceeded);
+            var allowDirect = !options.VideoTrueHdr && !generating;
+            var isEligibleForDirectPlay = allowDirect && options.EnableDirectPlay && (options.ForceDirectPlay || !bitrateLimitExceeded);
+            var isEligibleForDirectStream = allowDirect && options.EnableDirectStream && (options.ForceDirectStream || !bitrateLimitExceeded);
             TranscodeReason transcodeReasons = 0;
 
             // Force transcode or remux for BD/DVD folders
@@ -803,13 +826,13 @@ namespace MediaBrowser.Model.Dlna
             {
                 // Can't direct play, find the transcoding profile
                 // If we do this for direct-stream we will overwrite the info
-                var (transcodingProfile, playMethod) = GetVideoTranscodeProfile(item, options, videoStream, audioStream, playlistItem);
+                var (transcodingProfile, playMethod) = GetVideoTranscodeProfile(item, options, videoStream, audioStream, playlistItem, generatedFps);
 
                 if (transcodingProfile is not null && playMethod.HasValue)
                 {
                     SetStreamInfoOptionsFromTranscodingProfile(item, playlistItem, transcodingProfile);
 
-                    BuildStreamVideoItem(playlistItem, options, item, videoStream, audioStream, candidateAudioStreams, transcodingProfile.Container, transcodingProfile.VideoCodec, transcodingProfile.AudioCodec);
+                    BuildStreamVideoItem(playlistItem, options, item, videoStream, audioStream, candidateAudioStreams, transcodingProfile.Container, transcodingProfile.VideoCodec, transcodingProfile.AudioCodec, generatedFps);
 
                     playlistItem.PlayMethod = PlayMethod.Transcode;
 
@@ -821,10 +844,19 @@ namespace MediaBrowser.Model.Dlna
                         playlistItem.SubtitleCodecs = [subtitleProfile.Format];
                     }
 
-                    if ((playlistItem.TranscodeReasons & (VideoReasons | TranscodeReason.ContainerBitrateExceedsLimit)) != 0)
+                    if (generating || (playlistItem.TranscodeReasons & (VideoReasons | TranscodeReason.ContainerBitrateExceedsLimit)) != 0)
                     {
                         ApplyTranscodingConditions(playlistItem, transcodingProfile.Conditions, null, true, true);
                     }
+
+                    if (generating && (playlistItem.VideoCodecs.Count == 0 || (float?)generatedFps > playlistItem.MaxFramerate))
+                    {
+                        return null;
+                    }
+                }
+                else if (generating)
+                {
+                    return null;
                 }
             }
 
@@ -855,7 +887,8 @@ namespace MediaBrowser.Model.Dlna
             MediaOptions options,
             MediaStream? videoStream,
             MediaStream? audioStream,
-            StreamInfo playlistItem)
+            StreamInfo playlistItem,
+            double? generatedFps)
         {
             var mediaSource = playlistItem.MediaSource;
 
@@ -868,6 +901,10 @@ namespace MediaBrowser.Model.Dlna
 
             var transcodingProfiles = options.Profile.TranscodingProfiles
                 .Where(i => i.Type == playlistItem.MediaType && i.Context == options.Context);
+            if (generatedFps is double fps)
+            {
+                transcodingProfiles = transcodingProfiles.Where(i => SupportsFramerate(i.Conditions, fps));
+            }
 
             if (options.VideoTrueHdr)
             {
@@ -893,6 +930,7 @@ namespace MediaBrowser.Model.Dlna
                     if (videoStream is not null
                         && options.AllowVideoStreamCopy
                         && !options.VideoTrueHdr
+                        && !generatedFps.HasValue
                         && ContainerHelper.ContainsContainer(transcodingProfile.VideoCodec, videoCodec))
                     {
                         var failures = GetCompatibilityVideoCodec(options, mediaSource, container, videoStream);
@@ -944,6 +982,10 @@ namespace MediaBrowser.Model.Dlna
             return (profileMatch.Profile, profileMatch.PlayMethod);
         }
 
+        private static bool SupportsFramerate(ProfileCondition[] conditions, double fps)
+            => conditions.All(condition => condition.Property != ProfileConditionValue.VideoFramerate
+                || ConditionProcessor.IsConditionSatisfied(condition, fps));
+
         private void BuildStreamVideoItem(
             StreamInfo playlistItem,
             MediaOptions options,
@@ -953,7 +995,8 @@ namespace MediaBrowser.Model.Dlna
             IEnumerable<MediaStream> candidateAudioStreams,
             string? container,
             string? videoCodec,
-            string? audioCodec)
+            string? audioCodec,
+            double? generatedFps = null)
         {
             // Prefer matching video codecs
             var videoCodecs = ContainerHelper.Split(videoCodec).ToList();
@@ -981,9 +1024,9 @@ namespace MediaBrowser.Model.Dlna
             }
 
             // Copy video codec options as a starting point, this applies to transcode and direct-stream
-            playlistItem.MaxFramerate = videoStream?.ReferenceFrameRate;
+            playlistItem.MaxFramerate = (float?)generatedFps ?? videoStream?.ReferenceFrameRate;
             var qualifier = videoStream?.Codec;
-            if (videoStream?.Level is not null)
+            if (!generatedFps.HasValue && videoStream?.Level is not null)
             {
                 playlistItem.SetOption(qualifier, "level", videoStream.Level.Value.ToString(CultureInfo.InvariantCulture));
             }
@@ -1068,14 +1111,15 @@ namespace MediaBrowser.Model.Dlna
                 }
             }
 
-            int? width = options.VideoTrueHdr ? playlistItem.Width ?? videoStream?.Width : videoStream?.Width;
-            int? height = options.VideoTrueHdr ? playlistItem.Height ?? videoStream?.Height : videoStream?.Height;
+            var useOutputGeometry = options.VideoTrueHdr || generatedFps.HasValue;
+            int? width = useOutputGeometry ? playlistItem.Width ?? videoStream?.Width : videoStream?.Width;
+            int? height = useOutputGeometry ? playlistItem.Height ?? videoStream?.Height : videoStream?.Height;
             int? bitDepth = options.VideoTrueHdr ? 10 : videoStream?.BitDepth;
             int? videoBitrate = videoStream?.BitRate;
             double? videoLevel = videoStream?.Level;
             string? videoProfile = options.VideoTrueHdr ? "main10" : videoStream?.Profile;
             VideoRangeType? videoRangeType = options.VideoTrueHdr ? VideoRangeType.HDR10 : videoStream?.VideoRangeType;
-            float videoFramerate = videoStream is null ? 0 : videoStream.ReferenceFrameRate ?? 0;
+            float videoFramerate = (float?)generatedFps ?? videoStream?.ReferenceFrameRate ?? 0;
             bool? isAnamorphic = videoStream?.IsAnamorphic;
             bool? isInterlaced = videoStream?.IsInterlaced;
             string? videoCodecTag = videoStream?.CodecTag;
@@ -1100,12 +1144,38 @@ namespace MediaBrowser.Model.Dlna
                 .Reverse();
             foreach (var condition in appliedVideoConditions)
             {
+                if (generatedFps is double fps && !SupportsFramerate(condition.Conditions, fps))
+                {
+                    videoCodecs.RemoveAll(codec => condition.ContainsAnyCodec(codec, container, useSubContainer));
+                    continue;
+                }
+
                 foreach (var transcodingVideoCodec in playlistItem.VideoCodecs)
                 {
                     if (condition.ContainsAnyCodec(transcodingVideoCodec, container, useSubContainer))
                     {
                         ApplyTranscodingConditions(playlistItem, condition.Conditions, transcodingVideoCodec, true, true);
                         continue;
+                    }
+                }
+            }
+
+            if (generatedFps is double outputRate)
+            {
+                var outputWidth = playlistItem.Width ?? playlistItem.TargetWidth;
+                var outputHeight = playlistItem.Height ?? playlistItem.TargetHeight;
+                for (int i = videoCodecs.Count - 1; i >= 0; i--)
+                {
+                    var codec = videoCodecs[i];
+                    var minimum = VideoLevelHelper.GetMinimumLevel(codec, outputWidth, outputHeight, outputRate);
+                    var clientLevel = playlistItem.GetTargetVideoLevel(codec);
+                    if (!minimum.HasValue || minimum > clientLevel)
+                    {
+                        videoCodecs.RemoveAt(i);
+                    }
+                    else if (!clientLevel.HasValue)
+                    {
+                        playlistItem.SetOption(codec, "level", minimum.Value.ToString(CultureInfo.InvariantCulture));
                     }
                 }
             }

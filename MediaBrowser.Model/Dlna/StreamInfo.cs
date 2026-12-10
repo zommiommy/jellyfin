@@ -181,6 +181,31 @@ public class StreamInfo
     public VideoUpscalingMode VideoUpscalingMode { get; set; }
 
     /// <summary>
+    /// Gets or sets the frame generation mode.
+    /// </summary>
+    public VideoFrameGenerationMode VideoFrameGeneration { get; set; }
+
+    /// <summary>
+    /// Gets or sets the output frame rate multiplier. Defaults to 2 when no target frame rate is set.
+    /// </summary>
+    public double? VideoFrameGenerationMultiplier { get; set; }
+
+    /// <summary>
+    /// Gets or sets the LSFG 3 target frame rate in frames per second, instead of a multiplier.
+    /// </summary>
+    public double? VideoFrameGenerationTargetFramerate { get; set; }
+
+    /// <summary>
+    /// Gets or sets the optical flow resolution as a percentage. Defaults to 100.
+    /// </summary>
+    public int? VideoFrameGenerationFlowScale { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether to use the performance model for frame generation.
+    /// </summary>
+    public bool VideoFrameGenerationPerformance { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether to convert SDR video to HDR using NVIDIA RTX Video HDR.
     /// </summary>
     public bool VideoTrueHdr { get; set; }
@@ -430,9 +455,17 @@ public class StreamInfo
         get
         {
             var stream = TargetVideoStream;
-            return MaxFramerate.HasValue && !IsDirectStream
-                ? MaxFramerate
-                : stream?.ReferenceFrameRate;
+            if (IsDirectStream)
+            {
+                return stream?.ReferenceFrameRate;
+            }
+
+            var generated = VideoFrameGenerationHelper.GetOutputFramerate(
+                VideoFrameGeneration,
+                VideoFrameGenerationMultiplier,
+                VideoFrameGenerationTargetFramerate,
+                stream?.ReferenceFrameRate);
+            return (float?)generated ?? MaxFramerate ?? stream?.ReferenceFrameRate;
         }
     }
 
@@ -1008,6 +1041,35 @@ public class StreamInfo
         {
             sb.Append("&videoUpscalingMode=");
             sb.Append(VideoUpscalingMode);
+        }
+
+        if (VideoFrameGeneration != VideoFrameGenerationMode.None)
+        {
+            sb.Append("&videoFrameGeneration=");
+            sb.Append(VideoFrameGeneration);
+
+            if (VideoFrameGenerationMultiplier.HasValue)
+            {
+                sb.Append("&videoFrameGenerationMultiplier=");
+                sb.Append(VideoFrameGenerationMultiplier.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (VideoFrameGenerationTargetFramerate.HasValue)
+            {
+                sb.Append("&videoFrameGenerationTargetFramerate=");
+                sb.Append(VideoFrameGenerationTargetFramerate.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (VideoFrameGenerationFlowScale.HasValue)
+            {
+                sb.Append("&videoFrameGenerationFlowScale=");
+                sb.Append(VideoFrameGenerationFlowScale.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (VideoFrameGenerationPerformance)
+            {
+                sb.Append("&videoFrameGenerationPerformance=true");
+            }
         }
 
         if (VideoTrueHdr)

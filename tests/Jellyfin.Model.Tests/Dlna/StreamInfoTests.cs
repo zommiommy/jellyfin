@@ -233,6 +233,15 @@ public class StreamInfoTests
     [InlineData(13, "NvidiaVsrQMedium")]
     [InlineData(14, "NvidiaVsrQHigh")]
     [InlineData(15, "NvidiaVsrQUltra")]
+    [InlineData(16, "Ls1Balanced")]
+    [InlineData(17, "Ls1Performance")]
+    [InlineData(18, "Nis")]
+    [InlineData(19, "Sgsr")]
+    [InlineData(20, "BicubicCas")]
+    [InlineData(21, "Xbr")]
+    [InlineData(22, "SharpBilinear")]
+    [InlineData(23, "Integer")]
+    [InlineData(24, "NearestNeighbor")]
     public void ToUrl_VideoUpscaling_SerializesExactTargetAndMode(int mode, string expectedMode)
     {
         var streamInfo = new StreamInfo
@@ -283,6 +292,35 @@ public class StreamInfoTests
         Assert.Equal(enabled ? contrast.ToString(CultureInfo.InvariantCulture) : null, query["videoTrueHdrContrast"]);
         Assert.Equal(enabled ? saturation.ToString(CultureInfo.InvariantCulture) : null, query["videoTrueHdrSaturation"]);
         Assert.Equal(enabled ? middleGray.ToString(CultureInfo.InvariantCulture) : null, query["videoTrueHdrMiddleGray"]);
+    }
+
+    [Theory]
+    [InlineData(VideoFrameGenerationMode.None, 2.5, 65.5, true)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, 2.5, null, false)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, null, 65.5, true)]
+    [InlineData(VideoFrameGenerationMode.Lsfg2, 3.0, null, true)]
+    [InlineData(VideoFrameGenerationMode.Lsfg1, null, null, false)]
+    public void ToUrl_FrameGeneration_IncludesOnlyActiveTuning(VideoFrameGenerationMode mode, double? multiplier, double? target, bool performance)
+    {
+        var streamInfo = new StreamInfo
+        {
+            DeviceProfile = new DeviceProfile(),
+            MediaType = DlnaProfileType.Video,
+            VideoFrameGeneration = mode,
+            VideoFrameGenerationMultiplier = multiplier,
+            VideoFrameGenerationTargetFramerate = target,
+            VideoFrameGenerationFlowScale = 67,
+            VideoFrameGenerationPerformance = performance
+        };
+
+        var url = streamInfo.ToUrl(BaseUrl, null, null);
+        var query = System.Web.HttpUtility.ParseQueryString(url.Split('?', 2)[1]);
+        var enabled = mode != VideoFrameGenerationMode.None;
+        Assert.Equal(enabled ? mode.ToString() : null, query["videoFrameGeneration"]);
+        Assert.Equal(enabled ? multiplier?.ToString(CultureInfo.InvariantCulture) : null, query["videoFrameGenerationMultiplier"]);
+        Assert.Equal(enabled ? target?.ToString(CultureInfo.InvariantCulture) : null, query["videoFrameGenerationTargetFramerate"]);
+        Assert.Equal(enabled ? "67" : null, query["videoFrameGenerationFlowScale"]);
+        Assert.Equal(enabled && performance ? "true" : null, query["videoFrameGenerationPerformance"]);
     }
 
     [Fact]

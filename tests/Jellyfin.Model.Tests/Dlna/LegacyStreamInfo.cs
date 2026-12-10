@@ -112,6 +112,15 @@ public class LegacyStreamInfo : StreamInfo
         list.Add(new NameValuePair("Width", item.Width.HasValue ? item.Width.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
         list.Add(new NameValuePair("Height", item.Height.HasValue ? item.Height.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
         list.Add(new NameValuePair("videoUpscalingMode", item.VideoUpscalingMode == default ? string.Empty : item.VideoUpscalingMode.ToString()));
+        if (item.VideoFrameGeneration != default)
+        {
+            list.Add(new NameValuePair("videoFrameGeneration", item.VideoFrameGeneration.ToString()));
+            list.Add(new NameValuePair("videoFrameGenerationMultiplier", item.VideoFrameGenerationMultiplier?.ToString(CultureInfo.InvariantCulture) ?? string.Empty));
+            list.Add(new NameValuePair("videoFrameGenerationTargetFramerate", item.VideoFrameGenerationTargetFramerate?.ToString(CultureInfo.InvariantCulture) ?? string.Empty));
+            list.Add(new NameValuePair("videoFrameGenerationFlowScale", item.VideoFrameGenerationFlowScale?.ToString(CultureInfo.InvariantCulture) ?? string.Empty));
+            list.Add(new NameValuePair("videoFrameGenerationPerformance", item.VideoFrameGenerationPerformance ? "true" : string.Empty));
+        }
+
         list.Add(new NameValuePair("SubtitleStreamIndex", item.SubtitleStreamIndex.HasValue && (item.AlwaysBurnInSubtitleWhenTranscoding || item.SubtitleDeliveryMethod != SubtitleDeliveryMethod.External) ? item.SubtitleStreamIndex.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
         list.Add(new NameValuePair("VideoBitrate", item.VideoBitrate.HasValue ? item.VideoBitrate.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
         list.Add(new NameValuePair("AudioBitrate", item.AudioBitrate.HasValue ? item.AudioBitrate.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));

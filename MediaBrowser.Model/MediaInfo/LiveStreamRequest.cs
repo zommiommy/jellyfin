@@ -51,6 +51,16 @@ namespace MediaBrowser.Model.MediaInfo
 
         public IReadOnlyDictionary<string, string> VideoUpscalingOptions { get; set; }
 
+        public VideoFrameGenerationMode VideoFrameGeneration { get; set; }
+
+        public double? VideoFrameGenerationMultiplier { get; set; }
+
+        public double? VideoFrameGenerationTargetFramerate { get; set; }
+
+        public int? VideoFrameGenerationFlowScale { get; set; }
+
+        public bool VideoFrameGenerationPerformance { get; set; }
+
         public bool VideoTrueHdr { get; set; }
 
         public int? VideoTrueHdrPeakBrightness { get; set; }

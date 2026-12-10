@@ -10,6 +10,7 @@ using Jellyfin.Extensions.Json;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -610,6 +611,56 @@ namespace Jellyfin.Model.Tests
             }
 
             throw new SerializationException("Invalid test data: " + name);
+        }
+
+        [Theory]
+        [InlineData("60", "60", true)]
+        [InlineData("59", "120", false)]
+        [InlineData("120", "59", false)]
+        public async Task FrameGeneration_MustTranscodeAtACadenceSupportedByTheProfile(string profileMax, string codecMax, bool supported)
+        {
+            var options = await GetMediaOptions("Chrome", "mp4-h264-aac-vtt-2600k");
+            options.ForceDirectPlay = true;
+            options.VideoFrameGeneration = VideoFrameGenerationMode.Lsfg3;
+            options.VideoFrameGenerationTargetFramerate = 60;
+            options.MediaSources[0].VideoStream.AverageFrameRate = 24;
+            options.Profile.TranscodingProfiles =
+            [
+                new TranscodingProfile
+                {
+                    Type = DlnaProfileType.Video,
+                    Context = options.Context,
+                    Container = "mp4",
+                    Protocol = MediaStreamProtocol.hls,
+                    VideoCodec = "h264",
+                    AudioCodec = "aac",
+                    Conditions = [new(ProfileConditionType.LessThanEqual, ProfileConditionValue.VideoFramerate, profileMax)]
+                }
+            ];
+            options.Profile.CodecProfiles =
+            [
+                new CodecProfile
+                {
+                    Type = CodecType.Video,
+                    Codec = "h264",
+                    ApplyConditions = [new(ProfileConditionType.GreaterThanEqual, ProfileConditionValue.VideoFramerate, "48")],
+                    Conditions = [new(ProfileConditionType.LessThanEqual, ProfileConditionValue.VideoFramerate, codecMax)]
+                }
+            ];
+
+            var stream = GetStreamBuilder().GetOptimalVideoStream(options);
+
+            if (supported)
+            {
+                Assert.NotNull(stream);
+                Assert.Equal(PlayMethod.Transcode, stream.PlayMethod);
+                Assert.Equal(60f, stream.TargetFramerate);
+                Assert.Equal(60f, stream.MaxFramerate);
+            }
+            else
+            {
+                Assert.Null(stream);
+            }
         }
 
         private StreamBuilder GetStreamBuilder(bool enableSubtitleExtraction = false)
