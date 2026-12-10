@@ -191,8 +191,8 @@ namespace Jellyfin.Api.Tests.Controllers
 
             Assert.Contains("lsfg_cuda=", arguments, StringComparison.Ordinal);
             Assert.DoesNotContain("fps=", arguments, StringComparison.Ordinal);
-            Assert.Contains(" -r 72 ", arguments, StringComparison.Ordinal);
-            Assert.Contains(" -fps_mode cfr", arguments, StringComparison.Ordinal);
+            Assert.DoesNotContain(" -r ", arguments, StringComparison.Ordinal);
+            Assert.Contains(" -fps_mode passthrough", arguments, StringComparison.Ordinal);
             Assert.Contains(" -g:v:0 216 -keyint_min:v:0 216", arguments, StringComparison.Ordinal);
         }
 

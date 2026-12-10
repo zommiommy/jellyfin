@@ -2017,9 +2017,10 @@ namespace MediaBrowser.Controller.MediaEncoding
         public double? GetFramerateParam(EncodingJobInfo state)
         {
             var request = state.BaseRequest;
-            if (state.GeneratedFramerate is double output)
+            if (state.GeneratedFramerate.HasValue)
             {
-                return output;
+                // lsfg_cuda sets the output rate; FFmpeg rejects -r with passthrough timestamps.
+                return null;
             }
 
             if (request.Framerate.HasValue)

@@ -112,9 +112,14 @@ namespace MediaBrowser.Controller.MediaEncoding
 
         public string OutputContainer { get; set; }
 
+        /// <summary>
+        /// Gets or sets the output video sync mode. lsfg_cuda already emits one frame per output
+        /// slot, so generated frames pass through: CFR with -copyts would duplicate the first
+        /// frame back to timestamp zero after every seek.
+        /// </summary>
         public string OutputVideoSync
         {
-            get => GeneratedFramerate.HasValue ? "1" : field;
+            get => GeneratedFramerate.HasValue ? "0" : field;
             set;
         }
 
