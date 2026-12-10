@@ -229,6 +229,22 @@ public class StreamingHelpersTests
         await Assert.ThrowsAsync<ArgumentException>(() => GetStreamingState("?" + query));
     }
 
+    [Theory]
+    [InlineData(VideoUpscalingMode.Fsr)]
+    [InlineData(VideoUpscalingMode.NvidiaVsrHigh)]
+    [InlineData(VideoUpscalingMode.Ls1Balanced)]
+    [InlineData(VideoUpscalingMode.Integer)]
+    public async Task GetStreamingState_ExplicitUpscalingPreservesTargetAtLowBitrate(VideoUpscalingMode mode)
+    {
+        const int Bitrate = 1_000_000;
+        using var unscaled = await GetStreamingState(string.Empty, Bitrate);
+        using var upscaled = await GetStreamingState("?videoUpscalingMode=" + mode, Bitrate);
+
+        Assert.True(unscaled.OutputWidth < 3840 && unscaled.OutputHeight < 2160);
+        Assert.Equal(3840, upscaled.OutputWidth);
+        Assert.Equal(2160, upscaled.OutputHeight);
+    }
+
     private StreamInfo CreateStreamInfo()
         => new()
         {
@@ -243,7 +259,7 @@ public class StreamingHelpersTests
             Height = 2160
         };
 
-    private Task<StreamState> GetStreamingState(string query)
+    private Task<StreamState> GetStreamingState(string query, int? videoBitrate = null)
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Path = "/videos/" + _itemId + "/master.m3u8";
@@ -254,6 +270,7 @@ public class StreamingHelpersTests
             VideoCodec = "hevc",
             AudioCodec = "aac",
             Container = "mp4",
+            VideoBitRate = videoBitrate,
             Width = 3840,
             Height = 2160
         };
