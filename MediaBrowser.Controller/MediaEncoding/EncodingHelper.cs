@@ -2792,6 +2792,14 @@ namespace MediaBrowser.Controller.MediaEncoding
                     bitrate = GetMinBitrate(videoStream.BitRate.Value, bitrate.Value);
                 }
 
+                // Upscaled detail comes from the source, so spending a client's whole allowance
+                // (up to 400 Mbps) on it only makes the stream harder to decode, send and store.
+                const int MaxUpscaledBitrate = 40_000_000;
+                if (isUpscaling && bitrate > MaxUpscaledBitrate)
+                {
+                    bitrate = MaxUpscaledBitrate;
+                }
+
                 if (bitrate.HasValue)
                 {
                     var inputVideoCodec = videoStream.Codec;

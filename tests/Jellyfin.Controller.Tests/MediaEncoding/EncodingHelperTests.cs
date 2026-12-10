@@ -300,6 +300,15 @@ public partial class EncodingHelperTests
         Assert.Equal(20_000_000, CreateHelper().GetVideoBitrateParamValue(state.BaseRequest, state.VideoStream, "h264"));
     }
 
+    [Fact]
+    public void GetVideoBitrateParamValue_VideoUpscaling_CapsClientAllowance()
+    {
+        var state = BuildRtxState(1920, 816, 3840, 1634, VideoUpscalingMode.Fsr, false);
+        state.BaseRequest.VideoBitRate = 400_000_000;
+
+        Assert.Equal(40_000_000, CreateHelper().GetVideoBitrateParamValue(state.BaseRequest, state.VideoStream, "av1"));
+    }
+
     [Theory]
     [InlineData("av1_nvenc", 3840, 1634, " -tile-columns 4 -tile-rows 2")]
     [InlineData("av1_nvenc", 3840, 2160, " -tile-columns 4 -tile-rows 2")]
