@@ -298,12 +298,6 @@ public class EncodingOptions
     public string NvidiaRtxVideoModelDirectory { get; set; }
 
     /// <summary>
-    /// Gets or sets the path to the server's licensed Lossless Scaling DLL.
-    /// Falls back to JELLYFIN_LOSSLESS_SCALING_DLL when unset.
-    /// </summary>
-    public string LosslessScalingDllPath { get; set; }
-
-    /// <summary>
     /// Gets or sets a value indicating whether subtitle extraction is enabled.
     /// </summary>
     public bool EnableSubtitleExtraction { get; set; }

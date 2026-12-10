@@ -4065,7 +4065,7 @@ namespace MediaBrowser.Controller.MediaEncoding
 
                 var sharpness = request.VideoUpscalingSharpness;
                 var ls1Mode = mode == VideoUpscalingMode.Ls1Balanced ? "balanced" : "performance";
-                outputFilters.Add(FormattableString.Invariant($"ls1_cuda=dll='{GetEscapedLosslessDllPath(options)}':w={outputWidth}:h={outputHeight}:mode={ls1Mode}:sharpness={sharpness}"));
+                outputFilters.Add(FormattableString.Invariant($"ls1_cuda=w={outputWidth}:h={outputHeight}:mode={ls1Mode}:sharpness={sharpness}"));
             }
             else if (vsr || !deferredHdr)
             {

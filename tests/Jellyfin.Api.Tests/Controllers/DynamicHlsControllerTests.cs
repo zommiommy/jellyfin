@@ -180,28 +180,20 @@ namespace Jellyfin.Api.Tests.Controllers
         [Fact]
         public void GetVideoArguments_FrameGenerationUsesNativeInputAndGeneratedOutputGop()
         {
-            var dll = Path.GetTempFileName();
-            try
-            {
-                var controller = CreateController(losslessDll: dll);
-                using var state = CreateVideoState(trueHdr: false, streamCopy: false);
-                state.BaseRequest.StreamOptions["videoFrameGeneration"] = "Lsfg2";
-                state.BaseRequest.StreamOptions["videoFrameGenerationMultiplier"] = "3";
-                state.VideoStream.RealFrameRate = 30;
-                state.Request.SegmentLength = 3;
+            var controller = CreateController();
+            using var state = CreateVideoState(trueHdr: false, streamCopy: false);
+            state.BaseRequest.StreamOptions["videoFrameGeneration"] = "Lsfg2";
+            state.BaseRequest.StreamOptions["videoFrameGenerationMultiplier"] = "3";
+            state.VideoStream.RealFrameRate = 30;
+            state.Request.SegmentLength = 3;
 
-                var arguments = controller.GetVideoArguments(state, 0, false, "mp4");
+            var arguments = controller.GetVideoArguments(state, 0, false, "mp4");
 
-                Assert.Contains("lsfg_cuda=", arguments, StringComparison.Ordinal);
-                Assert.DoesNotContain("fps=", arguments, StringComparison.Ordinal);
-                Assert.Contains(" -r 72 ", arguments, StringComparison.Ordinal);
-                Assert.Contains(" -fps_mode cfr", arguments, StringComparison.Ordinal);
-                Assert.Contains(" -g:v:0 216 -keyint_min:v:0 216", arguments, StringComparison.Ordinal);
-            }
-            finally
-            {
-                File.Delete(dll);
-            }
+            Assert.Contains("lsfg_cuda=", arguments, StringComparison.Ordinal);
+            Assert.DoesNotContain("fps=", arguments, StringComparison.Ordinal);
+            Assert.Contains(" -r 72 ", arguments, StringComparison.Ordinal);
+            Assert.Contains(" -fps_mode cfr", arguments, StringComparison.Ordinal);
+            Assert.Contains(" -g:v:0 216 -keyint_min:v:0 216", arguments, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -262,13 +254,12 @@ namespace Jellyfin.Api.Tests.Controllers
             };
         }
 
-        private static DynamicHlsController CreateController(string modelDirectory = "", string? losslessDll = null)
+        private static DynamicHlsController CreateController(string modelDirectory = "")
         {
             var options = new EncodingOptions
             {
                 HardwareAccelerationType = HardwareAccelerationType.nvenc,
                 EnableHardwareEncoding = true,
-                LosslessScalingDllPath = losslessDll,
                 NvidiaRtxVideoModelDirectory = modelDirectory
             };
             var configurationManager = new Mock<IServerConfigurationManager>();

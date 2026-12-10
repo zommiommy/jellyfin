@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
@@ -293,7 +292,6 @@ namespace Jellyfin.Api.Tests.Helpers
         [InlineData(null)]
         [InlineData("nvenc")]
         [InlineData("encoder")]
-        [InlineData("dll")]
         [InlineData("lsfg_cuda")]
         [InlineData("ls1_cuda")]
         [InlineData("hwupload_cuda")]
@@ -310,8 +308,7 @@ namespace Jellyfin.Api.Tests.Helpers
             configuration.Setup(manager => manager.GetConfiguration("encoding")).Returns(new EncodingOptions
             {
                 HardwareAccelerationType = missing == "nvenc" ? HardwareAccelerationType.none : HardwareAccelerationType.nvenc,
-                EnableHardwareEncoding = true,
-                LosslessScalingDllPath = missing == "dll" ? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) : typeof(MediaInfoHelper).Assembly.Location
+                EnableHardwareEncoding = true
             });
             var encoder = new Mock<IMediaEncoder>();
             encoder.Setup(value => value.SupportsEncoder("hevc_nvenc")).Returns(missing != "encoder");

@@ -750,28 +750,20 @@ public partial class EncodingHelperTests
     [InlineData(VideoUpscalingMode.Ls1Performance, "4", "performance", 4)]
     public void Ls1UsesExactCudaTarget(VideoUpscalingMode mode, string? sharpness, string nativeMode, int expectedSharpness)
     {
-        var dll = Path.GetTempFileName();
-        try
+        var encoder = CreateRtxEncoder();
+        encoder.Setup(e => e.SupportsFilter("ls1_cuda")).Returns(true);
+        encoder.Setup(e => e.SupportsFilter("rtxvideo_cuda")).Returns(false);
+        var state = BuildRtxState(1280, 720, 1920, 1080, mode, false);
+        if (sharpness is not null)
         {
-            var encoder = CreateRtxEncoder();
-            encoder.Setup(e => e.SupportsFilter("ls1_cuda")).Returns(true);
-            encoder.Setup(e => e.SupportsFilter("rtxvideo_cuda")).Returns(false);
-            var state = BuildRtxState(1280, 720, 1920, 1080, mode, false);
-            if (sharpness is not null)
-            {
-                state.BaseRequest.StreamOptions["videoUpscalingSharpness"] = sharpness;
-            }
+            state.BaseRequest.StreamOptions["videoUpscalingSharpness"] = sharpness;
+        }
 
-            var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc, LosslessScalingDllPath = dll };
-            var graph = CreateHelper(encoder.Object).GetNvidiaVidFiltersPrefered(state, options, "h264_cuda", "h264_nvenc");
-            Assert.Equal(
-                new[] { "scale_cuda=format=nv12", $"ls1_cuda=dll='{dll}':w=1920:h=1080:mode={nativeMode}:sharpness={expectedSharpness}", "scale_cuda=w=1920:h=1080:interp_algo=lanczos:format=yuv420p", "setsar=1" },
-                graph.MainFilters);
-        }
-        finally
-        {
-            File.Delete(dll);
-        }
+        var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc };
+        var graph = CreateHelper(encoder.Object).GetNvidiaVidFiltersPrefered(state, options, "h264_cuda", "h264_nvenc");
+        Assert.Equal(
+            new[] { "scale_cuda=format=nv12", $"ls1_cuda=w=1920:h=1080:mode={nativeMode}:sharpness={expectedSharpness}", "scale_cuda=w=1920:h=1080:interp_algo=lanczos:format=yuv420p", "setsar=1" },
+            graph.MainFilters);
     }
 
     [Theory]
@@ -782,44 +774,36 @@ public partial class EncodingHelperTests
     [InlineData(VideoUpscalingMode.NearestNeighbor, "", "Lsfg3", "2")]
     public void FrameGenerationRunsOnCudaBetweenScalingAndSubtitleOverlay(VideoUpscalingMode mode, string decoder, string generation, string multiplier)
     {
-        var dll = Path.GetTempFileName();
-        try
+        var encoder = CreateRtxEncoder();
+        encoder.Setup(e => e.SupportsFilter("ls1_cuda")).Returns(true);
+        encoder.Setup(e => e.SupportsFilter("lsfg_cuda")).Returns(true);
+        encoder.Setup(e => e.SupportsFilter("libplacebo")).Returns(true);
+        encoder.Setup(e => e.SupportsHwaccel("vulkan")).Returns(true);
+        var state = BuildRtxState(1280, 720, 1920, 1080, mode, false);
+        state.BaseRequest.StreamOptions["videoFrameGeneration"] = generation;
+        state.BaseRequest.StreamOptions["videoFrameGenerationMultiplier"] = multiplier;
+        state.SubtitleStream = new MediaStream { Type = MediaStreamType.Subtitle, Codec = "hdmv_pgs_subtitle", Width = 1280, Height = 720 };
+        state.SubtitleDeliveryMethod = SubtitleDeliveryMethod.Encode;
+        var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc };
+        var graph = CreateHelper(encoder.Object).GetNvidiaVidFiltersPrefered(state, options, decoder, "h264_nvenc");
+        var filter = $"lsfg_cuda=version={generation.ToLowerInvariant()}:multiplier={multiplier}:flow_scale=100:performance=0";
+        var i = graph.MainFilters.IndexOf(filter);
+        Assert.True(i > 0);
+        if (mode == VideoUpscalingMode.NearestNeighbor || string.IsNullOrEmpty(decoder))
         {
-            var encoder = CreateRtxEncoder();
-            encoder.Setup(e => e.SupportsFilter("ls1_cuda")).Returns(true);
-            encoder.Setup(e => e.SupportsFilter("lsfg_cuda")).Returns(true);
-            encoder.Setup(e => e.SupportsFilter("libplacebo")).Returns(true);
-            encoder.Setup(e => e.SupportsHwaccel("vulkan")).Returns(true);
-            var state = BuildRtxState(1280, 720, 1920, 1080, mode, false);
-            state.BaseRequest.StreamOptions["videoFrameGeneration"] = generation;
-            state.BaseRequest.StreamOptions["videoFrameGenerationMultiplier"] = multiplier;
-            state.SubtitleStream = new MediaStream { Type = MediaStreamType.Subtitle, Codec = "hdmv_pgs_subtitle", Width = 1280, Height = 720 };
-            state.SubtitleDeliveryMethod = SubtitleDeliveryMethod.Encode;
-            var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc, LosslessScalingDllPath = dll };
-            var graph = CreateHelper(encoder.Object).GetNvidiaVidFiltersPrefered(state, options, decoder, "h264_nvenc");
-            var filter = $"lsfg_cuda=dll='{dll}':version={generation.ToLowerInvariant()}:multiplier={multiplier}:flow_scale=100:performance=0";
-            var i = graph.MainFilters.IndexOf(filter);
-            Assert.True(i > 0);
-            if (mode == VideoUpscalingMode.NearestNeighbor || string.IsNullOrEmpty(decoder))
-            {
-                Assert.Equal("hwupload_cuda", graph.MainFilters[i - 1]);
-            }
-            else if (mode == VideoUpscalingMode.Ls1Balanced)
-            {
-                Assert.Contains(graph.MainFilters.Take(i), f => f.StartsWith("ls1_cuda=", StringComparison.Ordinal));
-            }
-            else
-            {
-                Assert.Equal("scale_cuda=w=1920:h=1080:format=nv12", graph.MainFilters[i - 1]);
-            }
+            Assert.Equal("hwupload_cuda", graph.MainFilters[i - 1]);
+        }
+        else if (mode == VideoUpscalingMode.Ls1Balanced)
+        {
+            Assert.Contains(graph.MainFilters.Take(i), f => f.StartsWith("ls1_cuda=", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal("scale_cuda=w=1920:h=1080:format=nv12", graph.MainFilters[i - 1]);
+        }
 
-            Assert.Equal("scale_cuda=format=yuv420p", Assert.Single(graph.MainFilters.Skip(i + 1)));
-            Assert.Equal("overlay_cuda=eof_action=pass:repeatlast=0", Assert.Single(graph.OverlayFilters));
-        }
-        finally
-        {
-            File.Delete(dll);
-        }
+        Assert.Equal("scale_cuda=format=yuv420p", Assert.Single(graph.MainFilters.Skip(i + 1)));
+        Assert.Equal("overlay_cuda=eof_action=pass:repeatlast=0", Assert.Single(graph.OverlayFilters));
     }
 
     [Theory]
@@ -831,8 +815,6 @@ public partial class EncodingHelperTests
         var directory = CreateRtxModels();
         try
         {
-            var dll = Path.Combine(directory.FullName, "Lossless.dll");
-            File.WriteAllBytes(dll, []);
             var encoder = CreateRtxEncoder();
             encoder.Setup(e => e.SupportsFilter("lsfg_cuda")).Returns(true);
             var state = BuildRtxState(1280, 720, 1920, 1080, VideoUpscalingMode.NvidiaVsrHigh, trueHdr);
@@ -846,10 +828,10 @@ public partial class EncodingHelperTests
                 state.SubtitleDeliveryMethod = SubtitleDeliveryMethod.Encode;
             }
 
-            var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc, LosslessScalingDllPath = dll, NvidiaRtxVideoModelDirectory = directory.FullName };
+            var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc, NvidiaRtxVideoModelDirectory = directory.FullName };
             var graph = CreateHelper(encoder.Object).GetNvidiaVidFiltersPrefered(state, options, "h264_cuda", "hevc_nvenc");
             var expectedFormat = trueHdr && !burnSubtitles ? "p010" : "nv12";
-            var sequence = $"scale_cuda=w=1920:h=1080:interp_algo=lanczos:format={expectedFormat},setsar=1,lsfg_cuda=dll='{dll}':version=lsfg3:fps=60:flow_scale=75:performance=1";
+            var sequence = $"scale_cuda=w=1920:h=1080:interp_algo=lanczos:format={expectedFormat},setsar=1,lsfg_cuda=version=lsfg3:fps=60:flow_scale=75:performance=1";
             Assert.Contains(sequence, string.Join(',', graph.MainFilters), StringComparison.Ordinal);
             Assert.Contains(":vsr=high:scale=2", graph.MainFilters[0], StringComparison.Ordinal);
             if (burnSubtitles)
@@ -890,16 +872,13 @@ public partial class EncodingHelperTests
     }
 
     [Fact]
-    public void FrameGenerationRejectsMissingDllOrUnsupportedFilter()
+    public void FrameGenerationRejectsUnsupportedFilter()
     {
-        var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc, LosslessScalingDllPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "Lossless.dll") };
+        var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc };
         var state = BuildRtxState(1280, 720, 1280, 720, VideoUpscalingMode.None, false);
         state.BaseRequest.StreamOptions["videoFrameGeneration"] = "Lsfg3";
-        var encoder = CreateRtxEncoder();
-        var helper = CreateHelper(encoder.Object);
+        var helper = CreateHelper(CreateRtxEncoder().Object);
         Assert.Throws<NotSupportedException>(() => helper.GetNvidiaVidFiltersPrefered(state, options, "h264_cuda", "hevc_nvenc"));
-        encoder.Setup(e => e.SupportsFilter("lsfg_cuda")).Returns(true);
-        Assert.Throws<FileNotFoundException>(() => helper.GetNvidiaVidFiltersPrefered(state, options, "h264_cuda", "hevc_nvenc"));
     }
 
     private static DirectoryInfo CreateRtxModels()

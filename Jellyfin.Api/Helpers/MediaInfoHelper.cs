@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Security.Claims;
@@ -251,7 +250,6 @@ public class MediaInfoHelper
                 || encodingOptions.HardwareAccelerationType != HardwareAccelerationType.nvenc || !encodingOptions.EnableHardwareEncoding
                 || !_mediaEncoder.SupportsFilter("hwupload_cuda") || (enableLs1 && !_mediaEncoder.SupportsFilter("ls1_cuda"))
                 || (enableFrameGeneration && !_mediaEncoder.SupportsFilter("lsfg_cuda"))
-                || !File.Exists(EncodingHelper.GetLosslessScalingDllPath(encodingOptions))
                 || (enableFrameGeneration && (sourceFramerate is not > 0
                     || VideoFrameGenerationHelper.Validate(videoFrameGeneration, videoFrameGenerationMultiplier, videoFrameGenerationTargetFramerate, videoFrameGenerationFlowScale, sourceFramerate) is not null)))
             {
