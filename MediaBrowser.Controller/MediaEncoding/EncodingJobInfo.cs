@@ -112,7 +112,11 @@ namespace MediaBrowser.Controller.MediaEncoding
 
         public string OutputContainer { get; set; }
 
-        public string OutputVideoSync { get; set; }
+        public string OutputVideoSync
+        {
+            get => GeneratedFramerate.HasValue ? "1" : field;
+            set;
+        }
 
         public string AlbumCoverPath { get; set; }
 
@@ -254,6 +258,11 @@ namespace MediaBrowser.Controller.MediaEncoding
                 }
 
                 var level = GetRequestedLevel(ActualOutputVideoCodec);
+                if (BaseRequest.VideoFrameGeneration != VideoFrameGenerationMode.None)
+                {
+                    level = EncodingHelper.NormalizeTranscodingLevel(this, level);
+                }
+
                 if (double.TryParse(level, CultureInfo.InvariantCulture, out var result))
                 {
                     return result;
@@ -299,6 +308,42 @@ namespace MediaBrowser.Controller.MediaEncoding
         }
 
         /// <summary>
+        /// Gets the generated frame rate for an active transcode. An unnegotiated request
+        /// must not produce a playlist or an encode at a rate the client cannot consume.
+        /// </summary>
+        public double? GeneratedFramerate
+        {
+            get
+            {
+                var request = BaseRequest;
+                if (request is null || request.VideoFrameGeneration == VideoFrameGenerationMode.None
+                    || request.Static || EncodingHelper.IsCopyCodec(OutputVideoCodec))
+                {
+                    return null;
+                }
+
+                var source = VideoStream?.ReferenceFrameRate;
+                var mode = request.VideoFrameGeneration;
+                var multiplier = request.VideoFrameGenerationMultiplier;
+                var target = request.VideoFrameGenerationTargetFramerate;
+                var error = VideoFrameGenerationHelper.Validate(mode, multiplier, target, request.VideoFrameGenerationFlowScale, source);
+                if (error is not null)
+                {
+                    throw new ArgumentException(error, nameof(BaseRequest));
+                }
+
+                var output = VideoFrameGenerationHelper.GetOutputFramerate(mode, multiplier, target, source)
+                    ?? throw new NotSupportedException("Frame generation requires a known source frame rate.");
+                if ((float)output > request.MaxFramerate)
+                {
+                    throw new NotSupportedException("The generated frame rate exceeds the client's maximum frame rate.");
+                }
+
+                return output;
+            }
+        }
+
+        /// <summary>
         /// Gets the target framerate.
         /// </summary>
         public float? TargetFramerate
@@ -311,7 +356,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                     return VideoStream?.ReferenceFrameRate;
                 }
 
-                return BaseRequest.MaxFramerate ?? BaseRequest.Framerate;
+                return (float?)GeneratedFramerate ?? BaseRequest.MaxFramerate ?? BaseRequest.Framerate;
             }
         }
 

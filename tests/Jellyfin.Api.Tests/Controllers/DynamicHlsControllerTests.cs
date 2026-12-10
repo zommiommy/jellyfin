@@ -178,6 +178,45 @@ namespace Jellyfin.Api.Tests.Controllers
         }
 
         [Fact]
+        public void GetVideoArguments_FrameGenerationUsesNativeInputAndGeneratedOutputGop()
+        {
+            var dll = Path.GetTempFileName();
+            try
+            {
+                var controller = CreateController(losslessDll: dll);
+                using var state = CreateVideoState(trueHdr: false, streamCopy: false);
+                state.BaseRequest.StreamOptions["videoFrameGeneration"] = "Lsfg2";
+                state.BaseRequest.StreamOptions["videoFrameGenerationMultiplier"] = "3";
+                state.VideoStream.RealFrameRate = 30;
+                state.Request.SegmentLength = 3;
+
+                var arguments = controller.GetVideoArguments(state, 0, false, "mp4");
+
+                Assert.Contains("lsfg_cuda=", arguments, StringComparison.Ordinal);
+                Assert.DoesNotContain("fps=", arguments, StringComparison.Ordinal);
+                Assert.Contains(" -r 72 ", arguments, StringComparison.Ordinal);
+                Assert.Contains(" -fps_mode cfr", arguments, StringComparison.Ordinal);
+                Assert.Contains(" -g:v:0 216 -keyint_min:v:0 216", arguments, StringComparison.Ordinal);
+            }
+            finally
+            {
+                File.Delete(dll);
+            }
+        }
+
+        [Fact]
+        public void GetVideoArguments_RejectsUnnegotiatedFrameGenerationAboveClientCap()
+        {
+            using var state = CreateVideoState(trueHdr: false, streamCopy: false);
+            state.BaseRequest.StreamOptions["videoFrameGeneration"] = "Lsfg3";
+            state.BaseRequest.StreamOptions["videoFrameGenerationTargetFramerate"] = "60";
+            state.BaseRequest.MaxFramerate = 30;
+
+            var error = Assert.Throws<NotSupportedException>(() => CreateController().GetVideoArguments(state, 0, false, "mp4"));
+            Assert.Contains("maximum frame rate", error.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void GetVideoArguments_TrueHdr_RejectsStreamCopy()
         {
             using var state = CreateVideoState(trueHdr: true, streamCopy: true);
@@ -223,12 +262,13 @@ namespace Jellyfin.Api.Tests.Controllers
             };
         }
 
-        private static DynamicHlsController CreateController(string modelDirectory = "")
+        private static DynamicHlsController CreateController(string modelDirectory = "", string? losslessDll = null)
         {
             var options = new EncodingOptions
             {
                 HardwareAccelerationType = HardwareAccelerationType.nvenc,
                 EnableHardwareEncoding = true,
+                LosslessScalingDllPath = losslessDll,
                 NvidiaRtxVideoModelDirectory = modelDirectory
             };
             var configurationManager = new Mock<IServerConfigurationManager>();
@@ -237,6 +277,7 @@ namespace Jellyfin.Api.Tests.Controllers
             mediaEncoder.SetupGet(encoder => encoder.EncoderVersion).Returns(new Version(7, 1));
             mediaEncoder.Setup(encoder => encoder.SupportsEncoder("hevc_nvenc")).Returns(true);
             mediaEncoder.Setup(encoder => encoder.SupportsFilter("rtxvideo_cuda")).Returns(true);
+            mediaEncoder.Setup(encoder => encoder.SupportsFilter("lsfg_cuda")).Returns(true);
             mediaEncoder.Setup(encoder => encoder.SupportsFilter("hwupload_cuda")).Returns(true);
             mediaEncoder.Setup(encoder => encoder.EscapeSubtitleFilterPath(It.IsAny<string>())).Returns((string path) => path);
             var encodingHelper = new EncodingHelper(

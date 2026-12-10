@@ -6,7 +6,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Api.Extensions;
+using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Extensions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Extensions;
@@ -14,6 +16,7 @@ using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Streaming;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
@@ -173,8 +176,34 @@ public static class StreamingHelpers
         }
 
         var encodingOptions = serverConfigurationManager.GetEncodingOptions();
-
         encodingHelper.AttachMediaSourceInfo(state, encodingOptions, mediaSource, url);
+
+        var generation = streamingRequest.VideoFrameGeneration;
+        if ((generation != VideoFrameGenerationMode.None || streamingRequest.VideoUpscalingMode is VideoUpscalingMode.Ls1Balanced or VideoUpscalingMode.Ls1Performance)
+            && state.User is not null && !state.User.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding))
+        {
+            throw new SecurityException("Lossless Scaling requires video transcoding permission.");
+        }
+
+        if (generation != VideoFrameGenerationMode.None && state.VideoStream?.ReferenceFrameRate is not > 0)
+        {
+            throw new ArgumentException("Frame generation requires a source video stream with a known frame rate.", nameof(streamingRequest));
+        }
+
+        var generationError = VideoFrameGenerationHelper.Validate(
+            generation,
+            streamingRequest.VideoFrameGenerationMultiplier,
+            streamingRequest.VideoFrameGenerationTargetFramerate,
+            streamingRequest.VideoFrameGenerationFlowScale,
+            state.VideoStream?.ReferenceFrameRate);
+        if (generationError is not null)
+        {
+            throw new ArgumentException(generationError, nameof(streamingRequest));
+        }
+
+        // Validate stream options even when the stream is requested directly, without PlaybackInfo.
+        _ = streamingRequest.VideoFrameGenerationPerformance;
+        _ = streamingRequest.VideoUpscalingSharpness;
 
         string? containerInternal = Path.GetExtension(state.RequestedUrl);
 
@@ -217,7 +246,10 @@ public static class StreamingHelpers
 
             encodingHelper.TryStreamCopy(state, encodingOptions);
 
-            if (!EncodingHelper.IsCopyCodec(state.OutputVideoCodec) && state.OutputVideoBitrate.HasValue)
+            // Upscalers have a negotiated exact target and enforce the client's explicit
+            // dimension limits. A bitrate-derived ceiling would silently change that target.
+            if (state.VideoRequest.VideoUpscalingMode == VideoUpscalingMode.None
+                && !EncodingHelper.IsCopyCodec(state.OutputVideoCodec) && state.OutputVideoBitrate.HasValue)
             {
                 var isVideoResolutionNotRequested = !state.VideoRequest.Width.HasValue
                     && !state.VideoRequest.Height.HasValue

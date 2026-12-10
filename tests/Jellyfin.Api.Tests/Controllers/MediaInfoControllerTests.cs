@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Api.Controllers;
@@ -27,6 +28,7 @@ public class MediaInfoControllerTests
 {
     private const string SourceId = "video-source";
     private readonly MediaInfoController _controller;
+    private LiveStreamRequest? _openedRequest;
 
     public MediaInfoControllerTests()
     {
@@ -35,7 +37,9 @@ public class MediaInfoControllerTests
             Id = SourceId,
             Path = "/media/video.mkv",
             Protocol = MediaProtocol.File,
-            Container = "mkv"
+            Container = "mkv",
+            RequiresOpening = true,
+            OpenToken = "test-token"
         };
         var mediaSourceManager = new Mock<IMediaSourceManager>();
         mediaSourceManager
@@ -43,6 +47,7 @@ public class MediaInfoControllerTests
             .ReturnsAsync(new[] { mediaSource });
         mediaSourceManager
             .Setup(x => x.OpenLiveStream(It.IsAny<LiveStreamRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<LiveStreamRequest, CancellationToken>((request, _) => _openedRequest = request)
             .ReturnsAsync(new LiveStreamResponse(mediaSource));
 
         var libraryManager = new Mock<ILibraryManager>();
@@ -136,7 +141,7 @@ public class MediaInfoControllerTests
 
     [Theory]
     [InlineData(-1)]
-    [InlineData(16)]
+    [InlineData(25)]
     public async Task VideoProcessing_UndefinedUpscalingMode_ReturnsBadRequest(int mode)
     {
         var playbackResult = await PostPlaybackInfo(new PlaybackInfoDto
@@ -165,7 +170,16 @@ public class MediaInfoControllerTests
     [InlineData(VideoUpscalingMode.NvidiaVsrQMedium)]
     [InlineData(VideoUpscalingMode.NvidiaVsrQHigh)]
     [InlineData(VideoUpscalingMode.NvidiaVsrQUltra)]
-    public async Task VideoProcessing_RtxUpscalingMode_ReturnsMediaSources(VideoUpscalingMode mode)
+    [InlineData(VideoUpscalingMode.Ls1Balanced)]
+    [InlineData(VideoUpscalingMode.Ls1Performance)]
+    [InlineData(VideoUpscalingMode.Nis)]
+    [InlineData(VideoUpscalingMode.Sgsr)]
+    [InlineData(VideoUpscalingMode.BicubicCas)]
+    [InlineData(VideoUpscalingMode.Xbr)]
+    [InlineData(VideoUpscalingMode.SharpBilinear)]
+    [InlineData(VideoUpscalingMode.Integer)]
+    [InlineData(VideoUpscalingMode.NearestNeighbor)]
+    public async Task VideoProcessing_SupportedUpscalingMode_ReturnsMediaSources(VideoUpscalingMode mode)
     {
         var playbackResult = await PostPlaybackInfo(new PlaybackInfoDto
         {
@@ -182,6 +196,94 @@ public class MediaInfoControllerTests
 
         Assert.Equal(SourceId, Assert.Single(Assert.IsType<PlaybackInfoResponse>(playbackResult.Value).MediaSources).Id);
         Assert.Equal(SourceId, Assert.IsType<LiveStreamResponse>(liveResult.Value).MediaSource.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VideoProcessing_OpenLiveSource_PreservesFrameGenerationSettings(bool autoOpen)
+    {
+        var tuning = new Dictionary<string, string> { ["videoUpscalingSharpness"] = "4" };
+        if (autoOpen)
+        {
+            await PostPlaybackInfo(new PlaybackInfoDto
+            {
+                AutoOpenLiveStream = true, VideoUpscalingMode = VideoUpscalingMode.Ls1Balanced, VideoUpscalingWidth = 1920, VideoUpscalingHeight = 1080,
+                VideoUpscalingOptions = tuning, VideoFrameGeneration = VideoFrameGenerationMode.Lsfg3, VideoFrameGenerationMultiplier = 2.5,
+                VideoFrameGenerationTargetFramerate = 60, VideoFrameGenerationFlowScale = 67, VideoFrameGenerationPerformance = true
+            });
+        }
+        else
+        {
+            await OpenLiveStream(new OpenLiveStreamDto
+            {
+                VideoUpscalingMode = VideoUpscalingMode.Ls1Balanced, VideoUpscalingWidth = 1920, VideoUpscalingHeight = 1080,
+                VideoUpscalingOptions = tuning, VideoFrameGeneration = VideoFrameGenerationMode.Lsfg3, VideoFrameGenerationMultiplier = 2.5,
+                VideoFrameGenerationTargetFramerate = 60, VideoFrameGenerationFlowScale = 67, VideoFrameGenerationPerformance = true
+            });
+        }
+
+        var opened = Assert.IsType<LiveStreamRequest>(_openedRequest);
+        Assert.Equal(VideoUpscalingMode.Ls1Balanced, opened.VideoUpscalingMode);
+        Assert.Equal("4", opened.VideoUpscalingOptions["videoUpscalingSharpness"]);
+        Assert.Equal(VideoFrameGenerationMode.Lsfg3, opened.VideoFrameGeneration);
+        Assert.Equal(2.5, opened.VideoFrameGenerationMultiplier);
+        Assert.Equal(60.0, opened.VideoFrameGenerationTargetFramerate);
+        Assert.Equal(67, opened.VideoFrameGenerationFlowScale);
+        Assert.True(opened.VideoFrameGenerationPerformance);
+    }
+
+    [Theory]
+    [InlineData((VideoFrameGenerationMode)4, null, null, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg1, 3.0, null, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg2, 2.5, null, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg2, null, 60.0, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, 21.0, null, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, null, 241.0, null)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, null, null, 9)]
+    public async Task VideoProcessing_InvalidFrameGeneration_ReturnsBadRequest(VideoFrameGenerationMode mode, double? multiplier, double? target, int? flow)
+    {
+        var playback = await PostPlaybackInfo(new PlaybackInfoDto
+        {
+            VideoFrameGeneration = mode,
+            VideoFrameGenerationMultiplier = multiplier,
+            VideoFrameGenerationTargetFramerate = target,
+            VideoFrameGenerationFlowScale = flow
+        });
+        var live = await OpenLiveStream(new OpenLiveStreamDto
+        {
+            VideoFrameGeneration = mode,
+            VideoFrameGenerationMultiplier = multiplier,
+            VideoFrameGenerationTargetFramerate = target,
+            VideoFrameGenerationFlowScale = flow
+        });
+
+        Assert.IsType<BadRequestObjectResult>(playback.Result);
+        Assert.IsType<BadRequestObjectResult>(live.Result);
+    }
+
+    [Theory]
+    [InlineData(VideoUpscalingMode.Ls1Balanced, "5")]
+    [InlineData(VideoUpscalingMode.Ls1Performance, "1.5")]
+    [InlineData(VideoUpscalingMode.Nis, "-1")]
+    [InlineData(VideoUpscalingMode.BicubicCas, "11")]
+    [InlineData(VideoUpscalingMode.Sgsr, "")]
+    [InlineData(VideoUpscalingMode.Xbr, "3")]
+    [InlineData(VideoUpscalingMode.None, "0")]
+    public async Task VideoProcessing_InvalidSharpness_ReturnsBadRequest(VideoUpscalingMode mode, string sharpness)
+    {
+        var options = new Dictionary<string, string> { ["videoUpscalingSharpness"] = sharpness };
+        var playback = await PostPlaybackInfo(new PlaybackInfoDto
+        {
+            VideoUpscalingMode = mode, VideoUpscalingWidth = 1920, VideoUpscalingHeight = 1080, VideoUpscalingOptions = options
+        });
+        var live = await OpenLiveStream(new OpenLiveStreamDto
+        {
+            VideoUpscalingMode = mode, VideoUpscalingWidth = 1920, VideoUpscalingHeight = 1080, VideoUpscalingOptions = options
+        });
+
+        Assert.IsType<BadRequestObjectResult>(playback.Result);
+        Assert.IsType<BadRequestObjectResult>(live.Result);
     }
 
     private Task<ActionResult<PlaybackInfoResponse>> PostPlaybackInfo(PlaybackInfoDto request)

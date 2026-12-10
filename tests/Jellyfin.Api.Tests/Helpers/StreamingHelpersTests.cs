@@ -179,12 +179,54 @@ public class StreamingHelpersTests
     }
 
     [Theory]
-    [InlineData("16")]
+    [InlineData("25")]
     [InlineData("-1")]
     [InlineData("NvidiaVsr")]
     public async Task GetStreamingState_InvalidUpscalingMode_Throws(string mode)
     {
         await Assert.ThrowsAsync<ArgumentException>(() => GetStreamingState("?videoUpscalingMode=" + mode));
+    }
+
+    [Theory]
+    [InlineData(VideoFrameGenerationMode.Lsfg1, 2.0, null, null, false)]
+    [InlineData(VideoFrameGenerationMode.Lsfg2, 3.0, null, 10, true)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, 2.75, null, 73, true)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, null, 59.94, 100, false)]
+    [InlineData(VideoFrameGenerationMode.Lsfg3, 2.0, 60.0, 80, true)]
+    public async Task GetStreamingState_FrameGenerationUrl_RoundTripsTuning(VideoFrameGenerationMode mode, double? multiplier, double? target, int? flow, bool performance)
+    {
+        var info = CreateStreamInfo();
+        info.VideoUpscalingMode = VideoUpscalingMode.Ls1Balanced;
+        info.SetOption("videoUpscalingSharpness", "4");
+        info.VideoFrameGeneration = mode;
+        info.VideoFrameGenerationMultiplier = multiplier;
+        info.VideoFrameGenerationTargetFramerate = target;
+        info.VideoFrameGenerationFlowScale = flow;
+        info.VideoFrameGenerationPerformance = performance;
+
+        using var state = await GetStreamingState(new Uri(info.ToUrl("https://media.example.com", null, null)).Query);
+
+        Assert.Equal(VideoUpscalingMode.Ls1Balanced, state.Request.VideoUpscalingMode);
+        Assert.Equal(4, state.Request.VideoUpscalingSharpness);
+        Assert.Equal(mode, state.Request.VideoFrameGeneration);
+        Assert.Equal(multiplier, state.Request.VideoFrameGenerationMultiplier);
+        Assert.Equal(target, state.Request.VideoFrameGenerationTargetFramerate);
+        Assert.Equal(flow, state.Request.VideoFrameGenerationFlowScale);
+        Assert.Equal(performance, state.Request.VideoFrameGenerationPerformance);
+    }
+
+    [Theory]
+    [InlineData("videoFrameGeneration=4")]
+    [InlineData("videoFrameGeneration=Lsfg1,Lsfg3")]
+    [InlineData("videoFrameGeneration=Lsfg3&videoFrameGenerationMultiplier=2,5")]
+    [InlineData("videoFrameGeneration=Lsfg3&videoFrameGenerationTargetFramerate=24")]
+    [InlineData("videoFrameGeneration=Lsfg3&videoFrameGenerationTargetFramerate=NaN")]
+    [InlineData("videoFrameGeneration=Lsfg2&videoFrameGenerationFlowScale=101")]
+    [InlineData("videoFrameGeneration=Lsfg3&videoFrameGenerationPerformance=on")]
+    [InlineData("videoUpscalingMode=Ls1Performance&videoUpscalingSharpness=5")]
+    public async Task GetStreamingState_InvalidProcessingUrl_Throws(string query)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => GetStreamingState("?" + query));
     }
 
     private StreamInfo CreateStreamInfo()

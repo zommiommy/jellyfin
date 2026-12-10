@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
@@ -285,6 +287,100 @@ namespace Jellyfin.Api.Tests.Helpers
             }
 
             Assert.Same(originalTranscodingProfile, profile.TranscodingProfiles[0]);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("nvenc")]
+        [InlineData("encoder")]
+        [InlineData("dll")]
+        [InlineData("lsfg_cuda")]
+        [InlineData("ls1_cuda")]
+        [InlineData("hwupload_cuda")]
+        [InlineData("source-fps")]
+        [InlineData("transcoding-permission")]
+        public void SetDeviceSpecificData_LosslessScaling_RequiresNegotiatedTranscode(string? missing)
+        {
+            var user = new User("test", "auth", "reset");
+            user.Permissions.Add(new Permission(PermissionKind.EnableVideoPlaybackTranscoding, missing != "transcoding-permission"));
+            var users = new Mock<IUserManager>();
+            users.Setup(manager => manager.GetUserById(user.Id)).Returns(user);
+            var configuration = new Mock<IServerConfigurationManager>();
+            configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration());
+            configuration.Setup(manager => manager.GetConfiguration("encoding")).Returns(new EncodingOptions
+            {
+                HardwareAccelerationType = missing == "nvenc" ? HardwareAccelerationType.none : HardwareAccelerationType.nvenc,
+                EnableHardwareEncoding = true,
+                LosslessScalingDllPath = missing == "dll" ? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) : typeof(MediaInfoHelper).Assembly.Location
+            });
+            var encoder = new Mock<IMediaEncoder>();
+            encoder.Setup(value => value.SupportsEncoder("hevc_nvenc")).Returns(missing != "encoder");
+            encoder.Setup(value => value.SupportsFilter(It.IsAny<string>())).Returns((string filter) => filter != missing);
+            var helper = new MediaInfoHelper(users.Object, Mock.Of<ILibraryManager>(), Mock.Of<IMediaSourceManager>(), encoder.Object, configuration.Object, Mock.Of<ILogger<MediaInfoHelper>>(), Mock.Of<INetworkManager>(), Mock.Of<IDeviceManager>(), Mock.Of<IServerApplicationHost>());
+            var movie = new Movie { Id = Guid.NewGuid() };
+            var source = new MediaSourceInfo
+            {
+                Id = "source", Container = "mkv", Protocol = MediaProtocol.File, Path = "/media/test.mkv", Bitrate = 4_192_000,
+                SupportsDirectPlay = true, SupportsDirectStream = true, SupportsTranscoding = true,
+                MediaStreams =
+                [
+                    new MediaStream { Index = 0, Type = MediaStreamType.Video, Codec = "hevc", Width = 1280, Height = 720, BitDepth = 8, BitRate = 4_000_000, RealFrameRate = missing == "source-fps" ? 60 : 24 },
+                    new MediaStream { Index = 1, Type = MediaStreamType.Audio, Codec = "aac", Channels = 2, SampleRate = 48000, BitRate = 192000 }
+                ]
+            };
+            var profile = CreateHdrProfile(false);
+            profile.TranscodingProfiles[0].VideoCodec = "vp9,hevc";
+            var tuning = new Dictionary<string, string> { ["videoUpscalingSharpness"] = "4" };
+
+            helper.SetDeviceSpecificData(
+                movie,
+                source,
+                profile,
+                new ClaimsPrincipal(),
+                20_192_000,
+                0,
+                source.Id,
+                null,
+                null,
+                null,
+                "session",
+                user.Id,
+                true,
+                true,
+                true,
+                true,
+                true,
+                VideoUpscalingMode.Ls1Balanced,
+                1920,
+                1080,
+                tuning,
+                false,
+                IPAddress.Loopback,
+                videoFrameGeneration: VideoFrameGenerationMode.Lsfg3,
+                videoFrameGenerationTargetFramerate: 60,
+                videoFrameGenerationFlowScale: 50,
+                videoFrameGenerationPerformance: true);
+
+            Assert.False(source.SupportsDirectPlay);
+            Assert.False(source.SupportsDirectStream);
+            Assert.Equal("vp9,hevc", profile.TranscodingProfiles[0].VideoCodec);
+            if (missing is not null)
+            {
+                Assert.False(source.SupportsTranscoding);
+                Assert.Null(source.TranscodingUrl);
+                return;
+            }
+
+            Assert.True(source.SupportsTranscoding);
+            var query = QueryHelpers.ParseQuery(new Uri("http://localhost" + source.TranscodingUrl).Query);
+            Assert.Equal("hevc", query["VideoCodec"].ToString());
+            Assert.Equal("false", query["allowVideoStreamCopy"].ToString());
+            Assert.Equal("Ls1Balanced", query["videoUpscalingMode"].ToString());
+            Assert.Equal("4", query["videoUpscalingSharpness"].ToString());
+            Assert.Equal("Lsfg3", query["videoFrameGeneration"].ToString());
+            Assert.Equal("60", query["videoFrameGenerationTargetFramerate"].ToString());
+            Assert.Equal("50", query["videoFrameGenerationFlowScale"].ToString());
+            Assert.Equal("true", query["videoFrameGenerationPerformance"].ToString());
         }
 
         private static DeviceProfile CreateHdrProfile(bool hdrClient)

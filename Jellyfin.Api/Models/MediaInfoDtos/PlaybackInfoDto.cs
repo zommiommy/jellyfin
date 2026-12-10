@@ -111,6 +111,31 @@ public class PlaybackInfoDto
     public IReadOnlyDictionary<string, string>? VideoUpscalingOptions { get; set; }
 
     /// <summary>
+    /// Gets or sets the frame generation mode.
+    /// </summary>
+    public VideoFrameGenerationMode VideoFrameGeneration { get; set; }
+
+    /// <summary>
+    /// Gets or sets the output frame rate multiplier. Defaults to 2 when no target frame rate is set.
+    /// </summary>
+    public double? VideoFrameGenerationMultiplier { get; set; }
+
+    /// <summary>
+    /// Gets or sets the LSFG 3 target frame rate in frames per second, instead of a multiplier.
+    /// </summary>
+    public double? VideoFrameGenerationTargetFramerate { get; set; }
+
+    /// <summary>
+    /// Gets or sets the optical flow resolution as a percentage. Defaults to 100.
+    /// </summary>
+    public int? VideoFrameGenerationFlowScale { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether to use the performance model for frame generation.
+    /// </summary>
+    public bool VideoFrameGenerationPerformance { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether to convert SDR video to HDR using NVIDIA RTX Video HDR.
     /// </summary>
     public bool VideoTrueHdr { get; set; }

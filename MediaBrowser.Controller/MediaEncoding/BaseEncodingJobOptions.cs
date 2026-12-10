@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.MediaInfo;
 
@@ -132,27 +133,44 @@ namespace MediaBrowser.Controller.MediaEncoding
         /// </summary>
         public VideoUpscalingMode VideoUpscalingMode { get; set; }
 
-        /// <summary>
-        /// Gets a value indicating whether to convert SDR video to HDR using NVIDIA RTX Video HDR.
-        /// </summary>
-        public bool VideoTrueHdr
+        public int VideoUpscalingSharpness
         {
             get
             {
-                var value = GetOption("videoTrueHdr");
-                if (value is null)
-                {
-                    return false;
-                }
-
-                if (bool.TryParse(value, out var parsed))
-                {
-                    return parsed;
-                }
-
-                throw new ArgumentException($"The videoTrueHdr value '{value}' is not a boolean.");
+                var error = MediaBrowser.Model.MediaInfo.VideoUpscalingSharpness.Parse(VideoUpscalingMode, GetOption("videoUpscalingSharpness"), out var value);
+                return error is null ? value : throw new ArgumentException(error);
             }
         }
+
+        public VideoFrameGenerationMode VideoFrameGeneration
+        {
+            get
+            {
+                var value = GetOption("videoFrameGeneration");
+                if (value is null)
+                {
+                    return VideoFrameGenerationMode.None;
+                }
+
+                return !value.Contains(',', StringComparison.Ordinal)
+                    && Enum.TryParse<VideoFrameGenerationMode>(value, true, out var mode) && Enum.IsDefined(mode)
+                    ? mode
+                    : throw new ArgumentException($"Invalid video frame generation mode '{value}'.");
+            }
+        }
+
+        public double? VideoFrameGenerationMultiplier => GetNumberOption<double>("videoFrameGenerationMultiplier", NumberStyles.Float);
+
+        public double? VideoFrameGenerationTargetFramerate => GetNumberOption<double>("videoFrameGenerationTargetFramerate", NumberStyles.Float);
+
+        public int? VideoFrameGenerationFlowScale => GetNumberOption<int>("videoFrameGenerationFlowScale", NumberStyles.Integer);
+
+        public bool VideoFrameGenerationPerformance => GetBooleanOption("videoFrameGenerationPerformance");
+
+        /// <summary>
+        /// Gets a value indicating whether to convert SDR video to HDR using NVIDIA RTX Video HDR.
+        /// </summary>
+        public bool VideoTrueHdr => GetBooleanOption("videoTrueHdr");
 
         /// <summary>
         /// Gets the TrueHDR peak brightness in nits, from 400 to 2000. Defaults to 1000.
@@ -268,6 +286,33 @@ namespace MediaBrowser.Controller.MediaEncoding
             }
 
             return null;
+        }
+
+        private T? GetNumberOption<T>(string name, NumberStyles style)
+            where T : struct, INumberBase<T>
+        {
+            var value = GetOption(name);
+            if (value is null)
+            {
+                return null;
+            }
+
+            return T.TryParse(value, style, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : throw new ArgumentException($"Invalid {name} value '{value}'.");
+        }
+
+        private bool GetBooleanOption(string name)
+        {
+            var value = GetOption(name);
+            if (value is null)
+            {
+                return false;
+            }
+
+            return bool.TryParse(value, out var parsed)
+                ? parsed
+                : throw new ArgumentException($"The {name} value '{value}' is not a boolean.");
         }
 
         private int GetVideoTrueHdrIntOption(string name, int fallback, int minimum, int maximum)

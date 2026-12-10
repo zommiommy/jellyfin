@@ -480,13 +480,14 @@ namespace MediaBrowser.Controller.MediaEncoding
         public string GetVideoEncoder(EncodingJobInfo state, EncodingOptions encodingOptions)
         {
             var codec = state.OutputVideoCodec;
-            if (IsNvidiaVsr(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr)
+            if (IsNativeCudaUpscaler(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr
+                || state.BaseRequest.VideoFrameGeneration != VideoFrameGenerationMode.None)
             {
                 if (encodingOptions.HardwareAccelerationType != HardwareAccelerationType.nvenc
                     || !encodingOptions.EnableHardwareEncoding
                     || (state.BaseRequest.VideoTrueHdr && !string.Equals(codec, "hevc", StringComparison.OrdinalIgnoreCase)))
                 {
-                    throw new NotSupportedException("RTX Video requires NVENC; TrueHDR requires HEVC output.");
+                    throw new NotSupportedException("The selected video enhancement requires NVENC; TrueHDR requires HEVC output.");
                 }
             }
 
@@ -1149,7 +1150,9 @@ namespace MediaBrowser.Controller.MediaEncoding
             }
             else if (optHwaccelType == HardwareAccelerationType.nvenc)
             {
-                if ((!isLinux && !isWindows) || !IsCudaFullSupported())
+                var usesEnhancement = state.BaseRequest.VideoUpscalingMode != VideoUpscalingMode.None
+                    || state.BaseRequest.VideoTrueHdr || state.BaseRequest.VideoFrameGeneration != VideoFrameGenerationMode.None;
+                if ((!isLinux && !isWindows) || (!usesEnhancement && !IsCudaFullSupported()))
                 {
                     return string.Empty;
                 }
@@ -1165,7 +1168,7 @@ namespace MediaBrowser.Controller.MediaEncoding
 
                 args.Append(GetCudaDeviceArgs(0, CudaAlias));
                 if (state.BaseRequest.VideoUpscalingMode != VideoUpscalingMode.None
-                    && !IsNvidiaVsr(state.BaseRequest.VideoUpscalingMode))
+                    && !IsNativeCudaUpscaler(state.BaseRequest.VideoUpscalingMode))
                 {
                     args.Append(GetVulkanDeviceArgs(0, null, null, VulkanAlias))
                         .Append(GetFilterHwDeviceArgs(VulkanAlias));
@@ -1884,6 +1887,22 @@ namespace MediaBrowser.Controller.MediaEncoding
 
         public static string NormalizeTranscodingLevel(EncodingJobInfo state, string level)
         {
+            var compatible = NormalizeCompatibleLevel(state, level);
+            if (state.GeneratedFramerate is not double fps)
+            {
+                return compatible;
+            }
+
+            var minimum = VideoLevelHelper.GetMinimumLevel(state.ActualOutputVideoCodec, state.OutputWidth, state.OutputHeight, fps)
+                ?? throw new NotSupportedException("No supported codec level fits the generated video dimensions and frame rate.");
+            // A 4K/30 compatibility ceiling can be below the generated stream's required level.
+            return double.TryParse(compatible, CultureInfo.InvariantCulture, out var normalized) && normalized >= minimum
+                ? compatible
+                : minimum.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static string NormalizeCompatibleLevel(EncodingJobInfo state, string level)
+        {
             if (!double.TryParse(level, CultureInfo.InvariantCulture, out double requestLevel))
             {
                 return null;
@@ -1998,6 +2017,10 @@ namespace MediaBrowser.Controller.MediaEncoding
         public double? GetFramerateParam(EncodingJobInfo state)
         {
             var request = state.BaseRequest;
+            if (state.GeneratedFramerate is double output)
+            {
+                return output;
+            }
 
             if (request.Framerate.HasValue)
             {
@@ -2034,7 +2057,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 " -force_key_frames:0 \"expr:gte(t,n_forced*{0})\"",
                 segmentLength);
 
-            var framerate = state.VideoStream?.RealFrameRate;
+            var framerate = state.GeneratedFramerate ?? state.VideoStream?.RealFrameRate;
             if (framerate.HasValue)
             {
                 // This is to make sure keyframe interval is limited to our segment,
@@ -2427,7 +2450,8 @@ namespace MediaBrowser.Controller.MediaEncoding
         {
             var request = state.BaseRequest;
 
-            if (!request.AllowVideoStreamCopy || request.VideoTrueHdr || request.VideoUpscalingMode != VideoUpscalingMode.None)
+            if (!request.AllowVideoStreamCopy || request.VideoTrueHdr || request.VideoUpscalingMode != VideoUpscalingMode.None
+                || request.VideoFrameGeneration != VideoFrameGenerationMode.None)
             {
                 return false;
             }
@@ -3654,7 +3678,8 @@ namespace MediaBrowser.Controller.MediaEncoding
 
         public static string GetSwDeinterlaceFilter(EncodingJobInfo state, EncodingOptions options)
         {
-            var doubleRateDeint = options.DeinterlaceDoubleRate && state.VideoStream?.ReferenceFrameRate <= 30;
+            var doubleRateDeint = state.BaseRequest.VideoFrameGeneration == VideoFrameGenerationMode.None
+                && options.DeinterlaceDoubleRate && state.VideoStream?.ReferenceFrameRate <= 30;
             return string.Format(
                 CultureInfo.InvariantCulture,
                 "{0}={1}:-1:0",
@@ -3664,7 +3689,8 @@ namespace MediaBrowser.Controller.MediaEncoding
 
         public string GetHwDeinterlaceFilter(EncodingJobInfo state, EncodingOptions options, string hwDeintSuffix)
         {
-            var doubleRateDeint = options.DeinterlaceDoubleRate && (state.VideoStream?.ReferenceFrameRate ?? 60) <= 30;
+            var doubleRateDeint = state.BaseRequest.VideoFrameGeneration == VideoFrameGenerationMode.None
+                && options.DeinterlaceDoubleRate && (state.VideoStream?.ReferenceFrameRate ?? 60) <= 30;
             if (hwDeintSuffix.Contains("cuda", StringComparison.OrdinalIgnoreCase))
             {
                 var useBwdif = options.DeinterlaceMethod == DeinterlaceMethod.bwdif && _mediaEncoder.SupportsFilter("bwdif_cuda");
@@ -3912,7 +3938,7 @@ namespace MediaBrowser.Controller.MediaEncoding
             return _mediaEncoder.EscapeSubtitleFilterPath(path);
         }
 
-        private (List<string> MainFilters, List<string> SubFilters, List<string> OverlayFilters) GetNvidiaRtxVidFilters(
+        private (List<string> MainFilters, List<string> SubFilters, List<string> OverlayFilters) GetNativeCudaVideoFilters(
             EncodingJobInfo state,
             EncodingOptions options,
             string videoDecoder,
@@ -3921,25 +3947,26 @@ namespace MediaBrowser.Controller.MediaEncoding
             var request = state.BaseRequest;
             var mode = request.VideoUpscalingMode;
             var vsr = IsNvidiaVsr(mode);
+            var ls1 = mode is VideoUpscalingMode.Ls1Balanced or VideoUpscalingMode.Ls1Performance;
             var trueHdr = request.VideoTrueHdr;
             if (options.HardwareAccelerationType != HardwareAccelerationType.nvenc
                 || !videoEncoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase)
-                || !_mediaEncoder.SupportsFilter("rtxvideo_cuda")
+                || !_mediaEncoder.SupportsFilter(ls1 ? "ls1_cuda" : "rtxvideo_cuda")
                 || !_mediaEncoder.SupportsFilter("hwupload_cuda"))
             {
-                throw new NotSupportedException("RTX Video requires NVENC and FFmpeg rtxvideo_cuda and hwupload_cuda support.");
+                throw new NotSupportedException($"This enhancement requires NVENC and FFmpeg {(ls1 ? "ls1_cuda" : "rtxvideo_cuda")} and hwupload_cuda support.");
             }
 
             if (trueHdr && (!string.Equals(videoEncoder, "hevc_nvenc", StringComparison.OrdinalIgnoreCase)
                 || (mode != VideoUpscalingMode.None && !vsr)))
             {
-                throw new NotSupportedException("TrueHDR requires HEVC NVENC and cannot be combined with libplacebo upscaling.");
+                throw new NotSupportedException("TrueHDR requires HEVC NVENC and supports only NVIDIA VSR upscaling.");
             }
 
             var video = state.VideoStream;
             if (video?.Width is not > 0 || video.Height is not > 0 || video.VideoRange == VideoRange.HDR)
             {
-                throw new NotSupportedException("RTX Video requires an SDR source with known dimensions.");
+                throw new NotSupportedException("Native CUDA upscaling and TrueHDR require an SDR source with known dimensions.");
             }
 
             var rotated = Math.Abs(video.Rotation ?? 0) == 90;
@@ -3953,13 +3980,13 @@ namespace MediaBrowser.Controller.MediaEncoding
                 throw new NotSupportedException("NVIDIA VSR source dimensions must fit within 1920x1080 after rotation.");
             }
 
-            if (vsr && (request.Width is not > 0 || request.Height is not > 0
+            if ((vsr || ls1) && (request.Width is not > 0 || request.Height is not > 0
                 || outputWidth != request.Width || outputHeight != request.Height
                 || outputWidth <= width || outputHeight <= height
                 || outputWidth > 4096 || outputHeight > 4096
                 || outputWidth % 2 != 0 || outputHeight % 2 != 0))
             {
-                throw new ArgumentException("NVIDIA VSR requires an even exact upscale target within the client limits and 4096x4096.", nameof(state));
+                throw new ArgumentException("Native CUDA upscaling requires an even exact upscale target within the client limits and 4096x4096.", nameof(state));
             }
 
             var scale = vsr ? GetNvidiaVsrScale(mode, width, height, outputWidth.Value, outputHeight.Value) : 1;
@@ -3968,22 +3995,13 @@ namespace MediaBrowser.Controller.MediaEncoding
                 throw new NotSupportedException("TrueHDR input dimensions, including the native VSR scale, must fit within 3840x2160.");
             }
 
-            var model = vsr ? mode.ToString()["NvidiaVsr".Length..].ToLowerInvariant() : "none";
-            var filter = new StringBuilder("rtxvideo_cuda=");
-            if (vsr)
+            var generationFilter = GetFrameGenerationFilter(state, options, videoEncoder);
+            var hasSubs = state.SubtitleStream is not null && ShouldEncodeSubtitle(state);
+            // With interpolation, burn subtitles on the generated frames in SDR, then convert to PQ.
+            var deferredHdr = trueHdr && hasSubs && generationFilter is not null;
+            if (deferredHdr && (outputWidth > 3840 || outputHeight > 2160))
             {
-                filter.Append("vsr_models='").Append(GetNvidiaRtxModelPath(options, "vsr.zip")).Append("':");
-            }
-
-            filter.Append("vsr=").Append(model).Append(":scale=").Append(scale);
-            if (trueHdr)
-            {
-                filter.Append(":truehdr_models='")
-                    .Append(GetNvidiaRtxModelPath(options, "truehdr.zip")).Append("':truehdr=1")
-                    .Append(":truehdr_peak=").Append(request.VideoTrueHdrPeakBrightness)
-                    .Append(":truehdr_contrast=").Append(request.VideoTrueHdrContrast)
-                    .Append(":truehdr_saturation=").Append(request.VideoTrueHdrSaturation)
-                    .Append(":truehdr_middle_gray=").Append(request.VideoTrueHdrMiddleGray);
+                throw new NotSupportedException("TrueHDR subtitle compositing requires output dimensions within 3840x2160.");
             }
 
             var cudaInput = videoDecoder.Contains("cuda", StringComparison.OrdinalIgnoreCase);
@@ -4008,8 +4026,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 mainFilters.Add($"transpose_cuda=dir={transpose}");
             }
 
-            var hasSubs = state.SubtitleStream is not null && ShouldEncodeSubtitle(state);
-            if (hasSubs && trueHdr)
+            if (hasSubs && trueHdr && !deferredHdr)
             {
                 // Composite in SDR before RTX processing: overlay_cuda does not support p010,
                 // and burning SDR subtitle values into PQ frames would give incorrect luminance.
@@ -4035,20 +4052,52 @@ namespace MediaBrowser.Controller.MediaEncoding
             var outputFilters = overlayFilters.Count > 0 ? overlayFilters : mainFilters;
             if (!cudaInput)
             {
-                outputFilters.Add("format=nv12");
+                outputFilters.Add(ls1 && GetVideoColorBitDepth(state) > 8 ? "format=p010" : "format=nv12");
                 outputFilters.Add("hwupload_cuda");
             }
 
-            outputFilters.Add(filter.ToString());
-            outputFilters.Add(string.Format(CultureInfo.InvariantCulture, "scale_cuda=w={0}:h={1}:interp_algo=lanczos:format={2}", outputWidth, outputHeight, trueHdr ? "p010" : "yuv420p"));
-            if (vsr)
+            if (ls1)
+            {
+                if (cudaInput)
+                {
+                    outputFilters.Add(GetVideoColorBitDepth(state) > 8 ? "scale_cuda=format=p010" : "scale_cuda=format=nv12");
+                }
+
+                var sharpness = request.VideoUpscalingSharpness;
+                var ls1Mode = mode == VideoUpscalingMode.Ls1Balanced ? "balanced" : "performance";
+                outputFilters.Add(FormattableString.Invariant($"ls1_cuda=dll='{GetEscapedLosslessDllPath(options)}':w={outputWidth}:h={outputHeight}:mode={ls1Mode}:sharpness={sharpness}"));
+            }
+            else if (vsr || !deferredHdr)
+            {
+                outputFilters.Add(GetRtxFilter(request, options, mode, scale, trueHdr && !deferredHdr));
+            }
+
+            var outputFormat = trueHdr && !deferredHdr ? "p010" : generationFilter is null ? "yuv420p" : "nv12";
+            outputFilters.Add(FormattableString.Invariant($"scale_cuda=w={outputWidth}:h={outputHeight}:interp_algo=lanczos:format={outputFormat}"));
+            if (vsr || ls1)
             {
                 outputFilters.Add("setsar=1");
             }
 
-            if (hasSubs && !trueHdr)
+            if (generationFilter is not null)
             {
+                outputFilters.Add(generationFilter);
+            }
+
+            if (hasSubs && (!trueHdr || deferredHdr))
+            {
+                if (generationFilter is not null)
+                {
+                    outputFilters.Add("scale_cuda=format=yuv420p");
+                }
+
                 AppendCudaSubtitleFilters(state, width, height, subFilters, overlayFilters);
+                if (deferredHdr)
+                {
+                    overlayFilters.Add("scale_cuda=format=nv12");
+                    overlayFilters.Add(GetRtxFilter(request, options, VideoUpscalingMode.None, 1, true));
+                    overlayFilters.Add("scale_cuda=format=p010");
+                }
             }
 
             return (mainFilters, subFilters, overlayFilters);
@@ -4076,13 +4125,16 @@ namespace MediaBrowser.Controller.MediaEncoding
                     ? ":alpha_format=premultiplied" : string.Empty;
             }
 
-            subFilters.Add("hwupload=derive_device=cuda");
+            // Libplacebo sets Vulkan as the default filter device, not CUDA.
+            subFilters.Add(request.VideoUpscalingMode != VideoUpscalingMode.None && !IsNativeCudaUpscaler(request.VideoUpscalingMode)
+                ? "hwupload_cuda" : "hwupload=derive_device=cuda");
             overlayFilters.Add($"overlay_cuda=eof_action=pass:repeatlast=0{alphaFormatOpt}");
         }
 
-        private string GetVideoUpscalingFilter(EncodingJobInfo state, EncodingOptions options, string videoEncoder)
+        private string GetVideoUpscalingFilter(EncodingJobInfo state, EncodingOptions options, string videoEncoder, int? inputWidth, int? inputHeight)
         {
             var mode = state.BaseRequest.VideoUpscalingMode;
+            var sharpness = state.BaseRequest.VideoUpscalingSharpness;
             if (mode == VideoUpscalingMode.None)
             {
                 return null;
@@ -4106,12 +4158,10 @@ namespace MediaBrowser.Controller.MediaEncoding
                 throw new NotSupportedException("Video upscaling is not supported for HDR sources.");
             }
 
-            var inputWidth = state.VideoStream?.Width;
-            var inputHeight = state.VideoStream?.Height;
             var outputWidth = state.BaseRequest.Width;
             var outputHeight = state.BaseRequest.Height;
-            if (!inputWidth.HasValue
-                || !inputHeight.HasValue
+            if (inputWidth is not > 0
+                || inputHeight is not > 0
                 || !outputWidth.HasValue
                 || !outputHeight.HasValue
                 || outputWidth.Value <= inputWidth.Value
@@ -4140,47 +4190,45 @@ namespace MediaBrowser.Controller.MediaEncoding
                 throw new InvalidOperationException("The requested video upscaling dimensions exceed the client profile limits.");
             }
 
-            var shaderFileName = mode switch
+            var nearest = mode is VideoUpscalingMode.Integer or VideoUpscalingMode.NearestNeighbor;
+            var upscaler = mode switch
             {
-                VideoUpscalingMode.Fsr => "FSR.glsl",
-                VideoUpscalingMode.Anime4KModeA => "Anime4K_Mode_A.glsl",
-                VideoUpscalingMode.Anime4KModeB => "Anime4K_Mode_B.glsl",
-                VideoUpscalingMode.Anime4KModeC => "Anime4K_Mode_C.glsl",
-                VideoUpscalingMode.Anime4KModeAPlusA => "Anime4K_Mode_A+A.glsl",
-                VideoUpscalingMode.Anime4KModeBPlusB => "Anime4K_Mode_B+B.glsl",
-                VideoUpscalingMode.Anime4KModeCPlusA => "Anime4K_Mode_C+A.glsl",
-                _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported video upscaling mode.")
+                VideoUpscalingMode.Integer or VideoUpscalingMode.NearestNeighbor => "nearest",
+                VideoUpscalingMode.BicubicCas => "catmull_rom",
+                _ => GetVideoUpscalingScalerOption(state.BaseRequest, "videoUpscalingScaler", "ewa_lanczos4sharpest")
             };
-
-            var shaderDirectory = string.IsNullOrWhiteSpace(options.VideoUpscalingShaderDirectory)
-                ? Environment.GetEnvironmentVariable("JELLYFIN_VIDEO_UPSCALING_SHADER_DIRECTORY")
-                : options.VideoUpscalingShaderDirectory;
-            if (string.IsNullOrWhiteSpace(shaderDirectory))
-            {
-                throw new InvalidOperationException("The video upscaling shader directory is not configured.");
-            }
-
-            var shaderPath = Path.Combine(shaderDirectory, shaderFileName);
-            if (!File.Exists(shaderPath))
-            {
-                throw new FileNotFoundException("The configured video upscaling shader was not found.", shaderPath);
-            }
-
-            var upscaler = GetVideoUpscalingScalerOption(state.BaseRequest, "videoUpscalingScaler", "ewa_lanczos4sharpest");
             var downscaler = GetVideoUpscalingScalerOption(state.BaseRequest, "videoUpscalingDownscaler", "catmull_rom");
-            var chromaScaler = GetVideoUpscalingScalerOption(state.BaseRequest, "videoUpscalingChromaScaler", "ewa_lanczos4sharpest");
+            var chromaScaler = GetVideoUpscalingScalerOption(state.BaseRequest, "videoUpscalingChromaScaler", nearest ? "nearest" : "ewa_lanczos4sharpest");
             var antiringing = GetVideoUpscalingDoubleOption(state.BaseRequest, "videoUpscalingAntiringing", 1, 0, 1);
-            var deband = GetVideoUpscalingBoolOption(state.BaseRequest, "videoUpscalingDeband", true);
+            var deband = GetVideoUpscalingBoolOption(state.BaseRequest, "videoUpscalingDeband", !nearest);
             var debandIterations = GetVideoUpscalingIntOption(state.BaseRequest, "videoUpscalingDebandIterations", 4, 0, 16);
             var debandThreshold = GetVideoUpscalingDoubleOption(state.BaseRequest, "videoUpscalingDebandThreshold", 48, 0, 1024);
             var debandRadius = GetVideoUpscalingDoubleOption(state.BaseRequest, "videoUpscalingDebandRadius", 24, 0, 1024);
             var debandGrain = GetVideoUpscalingDoubleOption(state.BaseRequest, "videoUpscalingDebandGrain", 16, 0, 1024);
 
+            var modeOptions = string.Empty;
+            if (mode == VideoUpscalingMode.Integer)
+            {
+                // pos_w/h are the destination rectangle, not the canvas. A fit of 1 keeps
+                // the source at its native size when the target cannot accommodate 2x.
+                var factor = Math.Min(outputWidth.Value / inputWidth.Value, outputHeight.Value / inputHeight.Value);
+                var width = factor * inputWidth.Value;
+                var height = factor * inputHeight.Value;
+                modeOptions = string.Create(CultureInfo.InvariantCulture, $":pos_w={width}:pos_h={height}:pos_x={(outputWidth.Value - width) / 2}:pos_y={(outputHeight.Value - height) / 2}:fillcolor=black:reset_sar=1");
+            }
+            else if (mode != VideoUpscalingMode.NearestNeighbor)
+            {
+                var path = GetUpscalingShaderPath(mode, sharpness, options);
+                // LS's bicubic pass works on nonlinear SDR samples, as does its CAS pass.
+                var scalingOptions = mode == VideoUpscalingMode.BicubicCas ? ":disable_linear=1" : string.Empty;
+                modeOptions = $"{scalingOptions}:custom_shader_path='{_mediaEncoder.EscapeSubtitleFilterPath(path)}'";
+            }
+
             // The output is always nv12: callers download it as nv12 for NVENC, and libplacebo
             // would otherwise keep the input format, which is p010 for 10-bit sources.
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "libplacebo=w={0}:h={1}:upscaler={2}:downscaler={3}:antiringing={4}:deband={5}:deband_iterations={6}:deband_threshold={7}:deband_radius={8}:deband_grain={9}:extra_opts='plane_upscaler={10}':custom_shader_path='{11}':format=nv12",
+                "libplacebo=w={0}:h={1}:upscaler={2}:downscaler={3}:antiringing={4}:deband={5}:deband_iterations={6}:deband_threshold={7}:deband_radius={8}:deband_grain={9}:extra_opts='plane_upscaler={10}'{11}:format=nv12",
                 outputWidth.Value,
                 outputHeight.Value,
                 upscaler,
@@ -4192,7 +4240,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 debandRadius,
                 debandGrain,
                 chromaScaler,
-                _mediaEncoder.EscapeSubtitleFilterPath(shaderPath));
+                modeOptions);
         }
 
         private static string GetVideoUpscalingScalerOption(BaseEncodingJobOptions request, string name, string fallback)
@@ -4414,20 +4462,18 @@ namespace MediaBrowser.Controller.MediaEncoding
             var isSwDecoder = string.IsNullOrEmpty(vidDecoder);
             var isSwEncoder = !vidEncoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase);
 
-            if (IsNvidiaVsr(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr)
+            if (IsNativeCudaUpscaler(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr)
             {
-                return GetNvidiaRtxVidFilters(state, options, vidDecoder, vidEncoder);
+                return GetNativeCudaVideoFilters(state, options, vidDecoder, vidEncoder);
             }
 
-            if (state.BaseRequest.VideoUpscalingMode != VideoUpscalingMode.None)
-            {
-                _ = GetVideoUpscalingFilter(state, options, vidEncoder);
-            }
+            var enhancement = state.BaseRequest.VideoUpscalingMode != VideoUpscalingMode.None
+                || state.BaseRequest.VideoFrameGeneration != VideoFrameGenerationMode.None;
 
             // legacy cuvid pipeline(copy-back)
-            if ((isSwDecoder && isSwEncoder)
+            if (!enhancement && ((isSwDecoder && isSwEncoder)
                 || !IsCudaFullSupported()
-                || !_mediaEncoder.SupportsFilter("alphasrc"))
+                || !_mediaEncoder.SupportsFilter("alphasrc")))
             {
                 return GetSwVidFilterChain(state, options, vidEncoder);
             }
@@ -4442,9 +4488,9 @@ namespace MediaBrowser.Controller.MediaEncoding
             string vidDecoder,
             string vidEncoder)
         {
-            if (IsNvidiaVsr(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr)
+            if (IsNativeCudaUpscaler(state.BaseRequest.VideoUpscalingMode) || state.BaseRequest.VideoTrueHdr)
             {
-                return GetNvidiaRtxVidFilters(state, options, vidDecoder, vidEncoder);
+                return GetNativeCudaVideoFilters(state, options, vidDecoder, vidEncoder);
             }
 
             var inW = state.VideoStream?.Width;
@@ -4457,13 +4503,12 @@ namespace MediaBrowser.Controller.MediaEncoding
 
             var isNvDecoder = vidDecoder.Contains("cuda", StringComparison.OrdinalIgnoreCase);
             var isNvencEncoder = vidEncoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase);
-            var isSwDecoder = string.IsNullOrEmpty(vidDecoder);
+            var isSwDecoder = !isNvDecoder; // Includes copy-back CUVID decoders.
             var isSwEncoder = !isNvencEncoder;
             var isMjpegEncoder = vidEncoder.Contains("mjpeg", StringComparison.OrdinalIgnoreCase);
             var isCuInCuOut = isNvDecoder && isNvencEncoder;
-            var videoUpscalingFilter = GetVideoUpscalingFilter(state, options, vidEncoder);
+            var generationFilter = GetFrameGenerationFilter(state, options, vidEncoder);
 
-            var doubleRateDeint = options.DeinterlaceDoubleRate && (state.VideoStream?.ReferenceFrameRate ?? 60) <= 30;
             var doDeintH2645 = IsDeinterlaceAvailable(state);
             var doCuTonemap = IsHwTonemapAvailable(state, options);
 
@@ -4479,6 +4524,7 @@ namespace MediaBrowser.Controller.MediaEncoding
             var swapWAndH = Math.Abs(rotation) == 90 && (isSwDecoder || (isNvDecoder && doCuTranspose));
             var swpInW = swapWAndH ? inH : inW;
             var swpInH = swapWAndH ? inW : inH;
+            var videoUpscalingFilter = GetVideoUpscalingFilter(state, options, vidEncoder, swpInW, swpInH);
 
             /* Make main filters for video stream */
             var mainFilters = new List<string>();
@@ -4505,7 +4551,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 }
                 else
                 {
-                    var outFormat = doCuTonemap ? "p010le" : "yuv420p";
+                    var outFormat = doCuTonemap ? "p010le" : generationFilter is not null ? "nv12" : "yuv420p";
                     var swScaleFilter = GetSwScaleFilter(state, options, vidEncoder, swpInW, swpInH, threeDFormat, reqW, reqH, reqMaxW, reqMaxH);
                     // sw scale
                     mainFilters.Add(swScaleFilter);
@@ -4557,7 +4603,7 @@ namespace MediaBrowser.Controller.MediaEncoding
                 else
                 {
                     var isRext = IsVideoStreamHevcRext(state);
-                    var outFormat = doCuTonemap ? (isRext ? "p010" : string.Empty) : "yuv420p";
+                    var outFormat = doCuTonemap ? (isRext ? "p010" : string.Empty) : generationFilter is not null ? "nv12" : "yuv420p";
                     var hwScaleFilter = GetHwScaleFilter("scale", "cuda", outFormat, false, swpInW, swpInH, reqW, reqH, reqMaxW, reqMaxH);
                     // hw scale
                     mainFilters.Add(hwScaleFilter);
@@ -4567,8 +4613,27 @@ namespace MediaBrowser.Controller.MediaEncoding
             // hw tonemap
             if (doCuTonemap)
             {
-                var tonemapFilter = GetHwTonemapFilter(options, "cuda", "yuv420p", isMjpegEncoder);
+                var tonemapFilter = GetHwTonemapFilter(options, "cuda", generationFilter is null ? "yuv420p" : "nv12", isMjpegEncoder);
                 mainFilters.Add(tonemapFilter);
+            }
+
+            var subFilters = new List<string>();
+            var overlayFilters = new List<string>();
+            if (generationFilter is not null)
+            {
+                if (!isNvDecoder && !doCuTonemap)
+                {
+                    mainFilters.Add("hwupload_cuda");
+                }
+
+                mainFilters.Add(generationFilter);
+                if (hasSubs)
+                {
+                    mainFilters.Add("scale_cuda=format=yuv420p");
+                    AppendCudaSubtitleFilters(state, swpInW, swpInH, subFilters, overlayFilters);
+                }
+
+                return (mainFilters, subFilters, overlayFilters);
             }
 
             var memoryOutput = false;
@@ -4601,12 +4666,15 @@ namespace MediaBrowser.Controller.MediaEncoding
             // OUTPUT cuda(yuv420p) surface(vram)
 
             /* Make sub and overlay filters for subtitle stream */
-            var subFilters = new List<string>();
-            var overlayFilters = new List<string>();
             if (isCuInCuOut)
             {
                 if (hasSubs)
                 {
+                    if (videoUpscalingFilter is not null)
+                    {
+                        mainFilters.Add("scale_cuda=format=yuv420p");
+                    }
+
                     AppendCudaSubtitleFilters(state, swpInW, swpInH, subFilters, overlayFilters);
                 }
             }
@@ -6712,7 +6780,8 @@ namespace MediaBrowser.Controller.MediaEncoding
             subFilters?.RemoveAll(string.IsNullOrEmpty);
             overlayFilters?.RemoveAll(string.IsNullOrEmpty);
 
-            var framerate = GetFramerateParam(state);
+            // LSFG consumes native frames and emits the output cadence itself.
+            var framerate = state.BaseRequest.VideoFrameGeneration == VideoFrameGenerationMode.None ? GetFramerateParam(state) : null;
             if (mainFilters is not null && framerate.HasValue)
             {
                 var doDeintH2645 = IsDeinterlaceAvailable(state);

@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Net.Mime;
@@ -170,12 +171,18 @@ public class MediaInfoController : BaseJellyfinApiController
         var videoUpscalingWidth = playbackInfoDto?.VideoUpscalingWidth;
         var videoUpscalingHeight = playbackInfoDto?.VideoUpscalingHeight;
         var videoUpscalingOptions = playbackInfoDto?.VideoUpscalingOptions;
+        var videoFrameGeneration = playbackInfoDto?.VideoFrameGeneration ?? VideoFrameGenerationMode.None;
+        var videoFrameGenerationMultiplier = playbackInfoDto?.VideoFrameGenerationMultiplier;
+        var videoFrameGenerationTargetFramerate = playbackInfoDto?.VideoFrameGenerationTargetFramerate;
+        var videoFrameGenerationFlowScale = playbackInfoDto?.VideoFrameGenerationFlowScale;
+        var videoFrameGenerationPerformance = playbackInfoDto?.VideoFrameGenerationPerformance ?? false;
         var videoTrueHdr = playbackInfoDto?.VideoTrueHdr ?? false;
         var videoTrueHdrPeakBrightness = playbackInfoDto?.VideoTrueHdrPeakBrightness;
         var videoTrueHdrContrast = playbackInfoDto?.VideoTrueHdrContrast;
         var videoTrueHdrSaturation = playbackInfoDto?.VideoTrueHdrSaturation;
         var videoTrueHdrMiddleGray = playbackInfoDto?.VideoTrueHdrMiddleGray;
-        var videoRequestError = ValidateVideoUpscalingRequest(videoUpscalingMode, videoUpscalingWidth, videoUpscalingHeight)
+        var videoRequestError = ValidateVideoUpscalingRequest(videoUpscalingMode, videoUpscalingWidth, videoUpscalingHeight, videoUpscalingOptions)
+            ?? VideoFrameGenerationHelper.Validate(videoFrameGeneration, videoFrameGenerationMultiplier, videoFrameGenerationTargetFramerate, videoFrameGenerationFlowScale)
             ?? ValidateVideoTrueHdrRequest(videoTrueHdrPeakBrightness, videoTrueHdrContrast, videoTrueHdrSaturation, videoTrueHdrMiddleGray);
         if (videoRequestError is not null)
         {
@@ -238,7 +245,12 @@ public class MediaInfoController : BaseJellyfinApiController
                     videoTrueHdrPeakBrightness,
                     videoTrueHdrContrast,
                     videoTrueHdrSaturation,
-                    videoTrueHdrMiddleGray);
+                    videoTrueHdrMiddleGray,
+                    videoFrameGeneration,
+                    videoFrameGenerationMultiplier,
+                    videoFrameGenerationTargetFramerate,
+                    videoFrameGenerationFlowScale,
+                    videoFrameGenerationPerformance);
             }
 
             _mediaInfoHelper.SortMediaSources(info, maxStreamingBitrate, item.Id);
@@ -270,6 +282,11 @@ public class MediaInfoController : BaseJellyfinApiController
                         VideoUpscalingWidth = videoUpscalingWidth,
                         VideoUpscalingHeight = videoUpscalingHeight,
                         VideoUpscalingOptions = videoUpscalingOptions,
+                        VideoFrameGeneration = videoFrameGeneration,
+                        VideoFrameGenerationMultiplier = videoFrameGenerationMultiplier,
+                        VideoFrameGenerationTargetFramerate = videoFrameGenerationTargetFramerate,
+                        VideoFrameGenerationFlowScale = videoFrameGenerationFlowScale,
+                        VideoFrameGenerationPerformance = videoFrameGenerationPerformance,
                         VideoTrueHdr = videoTrueHdr,
                         VideoTrueHdrPeakBrightness = videoTrueHdrPeakBrightness,
                         VideoTrueHdrContrast = videoTrueHdrContrast,
@@ -340,6 +357,11 @@ public class MediaInfoController : BaseJellyfinApiController
             VideoUpscalingWidth = openLiveStreamDto?.VideoUpscalingWidth,
             VideoUpscalingHeight = openLiveStreamDto?.VideoUpscalingHeight,
             VideoUpscalingOptions = openLiveStreamDto?.VideoUpscalingOptions,
+            VideoFrameGeneration = openLiveStreamDto?.VideoFrameGeneration ?? VideoFrameGenerationMode.None,
+            VideoFrameGenerationMultiplier = openLiveStreamDto?.VideoFrameGenerationMultiplier,
+            VideoFrameGenerationTargetFramerate = openLiveStreamDto?.VideoFrameGenerationTargetFramerate,
+            VideoFrameGenerationFlowScale = openLiveStreamDto?.VideoFrameGenerationFlowScale,
+            VideoFrameGenerationPerformance = openLiveStreamDto?.VideoFrameGenerationPerformance ?? false,
             VideoTrueHdr = openLiveStreamDto?.VideoTrueHdr ?? false,
             VideoTrueHdrPeakBrightness = openLiveStreamDto?.VideoTrueHdrPeakBrightness,
             VideoTrueHdrContrast = openLiveStreamDto?.VideoTrueHdrContrast,
@@ -351,7 +373,8 @@ public class MediaInfoController : BaseJellyfinApiController
             AlwaysBurnInSubtitleWhenTranscoding = alwaysBurnInSubtitleWhenTranscoding ?? openLiveStreamDto?.AlwaysBurnInSubtitleWhenTranscoding ?? false
         };
 
-        var videoRequestError = ValidateVideoUpscalingRequest(request.VideoUpscalingMode, request.VideoUpscalingWidth, request.VideoUpscalingHeight)
+        var videoRequestError = ValidateVideoUpscalingRequest(request.VideoUpscalingMode, request.VideoUpscalingWidth, request.VideoUpscalingHeight, request.VideoUpscalingOptions)
+            ?? VideoFrameGenerationHelper.Validate(request.VideoFrameGeneration, request.VideoFrameGenerationMultiplier, request.VideoFrameGenerationTargetFramerate, request.VideoFrameGenerationFlowScale)
             ?? ValidateVideoTrueHdrRequest(request.VideoTrueHdrPeakBrightness, request.VideoTrueHdrContrast, request.VideoTrueHdrSaturation, request.VideoTrueHdrMiddleGray);
         if (videoRequestError is not null)
         {
@@ -398,11 +421,20 @@ public class MediaInfoController : BaseJellyfinApiController
         }
     }
 
-    private static string? ValidateVideoUpscalingRequest(VideoUpscalingMode mode, int? width, int? height)
+    private static string? ValidateVideoUpscalingRequest(VideoUpscalingMode mode, int? width, int? height, IReadOnlyDictionary<string, string>? options)
     {
         if (!Enum.IsDefined(mode))
         {
             return "The video upscaling mode is not supported.";
+        }
+
+        if (options is not null && options.TryGetValue("videoUpscalingSharpness", out var sharpness))
+        {
+            var error = VideoUpscalingSharpness.Parse(mode, sharpness, out _);
+            if (error is not null)
+            {
+                return error;
+            }
         }
 
         if (mode == VideoUpscalingMode.None)

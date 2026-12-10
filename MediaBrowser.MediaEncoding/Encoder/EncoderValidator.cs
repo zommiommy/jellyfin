@@ -121,6 +121,8 @@ namespace MediaBrowser.MediaEncoding.Encoder
             "transpose_cuda",
             "hwupload_cuda",
             "rtxvideo_cuda",
+            "ls1_cuda",
+            "lsfg_cuda",
             // opencl
             "scale_opencl",
             "tonemap_opencl",

@@ -72,6 +72,27 @@ public class DynamicHlsHelperTests
     }
 
     [Fact]
+    public async Task GetMasterHlsPlaylist_FrameGenerationAdvertisesGeneratedCadenceAndLevel()
+    {
+        var request = CreateRequest();
+        request.VideoUpscalingMode = VideoUpscalingMode.NvidiaVsrQHigh;
+        request.StreamOptions["videoUpscalingMode"] = nameof(VideoUpscalingMode.NvidiaVsrQHigh);
+        request.StreamOptions["hevc-profile"] = "main";
+        request.StreamOptions["videoFrameGeneration"] = "Lsfg3";
+        request.StreamOptions["videoFrameGenerationTargetFramerate"] = "59.94";
+        var playlist = await GetMasterPlaylist(request, "bt709", "main", enableAdaptiveBitrateStreaming: true);
+        TestContext.Current.TestOutputHelper!.WriteLine(playlist);
+
+        var variants = GetVariants(playlist);
+        Assert.NotEmpty(variants);
+        Assert.All(variants, variant =>
+        {
+            Assert.Contains("FRAME-RATE=59.94", variant, StringComparison.Ordinal);
+            Assert.Contains("hvc1.1.4.L153.B0", variant, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task GetMasterHlsPlaylist_SdrTranscode_RetainsSdrMainProfile()
     {
         var request = CreateRequest();

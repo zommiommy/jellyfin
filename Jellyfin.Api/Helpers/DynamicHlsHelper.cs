@@ -21,6 +21,7 @@ using MediaBrowser.Controller.Streaming;
 using MediaBrowser.Controller.Trickplay;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -622,20 +623,11 @@ public class DynamicHlsHelper
     /// <param name="state">StreamState of the current stream.</param>
     private void AppendPlaylistFramerateField(StringBuilder builder, StreamState state)
     {
-        double? framerate = null;
-        if (state.TargetFramerate.HasValue)
-        {
-            framerate = Math.Round(state.TargetFramerate.GetValueOrDefault(), 3);
-        }
-        else if (state.VideoStream?.RealFrameRate is not null)
-        {
-            framerate = Math.Round(state.VideoStream.RealFrameRate.GetValueOrDefault(), 3);
-        }
-
+        var framerate = state.TargetFramerate ?? state.VideoStream?.RealFrameRate;
         if (framerate.HasValue)
         {
             builder.Append(",FRAME-RATE=")
-                .Append(framerate.Value.ToString(CultureInfo.InvariantCulture));
+                .Append(Math.Round(framerate.Value, 3).ToString(CultureInfo.InvariantCulture));
         }
     }
 
@@ -762,6 +754,11 @@ public class DynamicHlsHelper
             && state.VideoStream.Level.HasValue)
         {
             levelString = state.VideoStream.Level.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else if (state.BaseRequest.VideoFrameGeneration != VideoFrameGenerationMode.None)
+        {
+            // Use the encoder's level floor, not the legacy 4K/30 playlist defaults.
+            return (int?)state.TargetVideoLevel;
         }
         else
         {

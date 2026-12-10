@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Security.Claims;
@@ -192,6 +193,11 @@ public class MediaInfoHelper
     /// <param name="videoTrueHdrContrast">TrueHDR contrast.</param>
     /// <param name="videoTrueHdrSaturation">TrueHDR saturation.</param>
     /// <param name="videoTrueHdrMiddleGray">TrueHDR middle gray.</param>
+    /// <param name="videoFrameGeneration">The frame generation mode.</param>
+    /// <param name="videoFrameGenerationMultiplier">The output frame rate multiplier. Defaults to 2 when no target frame rate is set.</param>
+    /// <param name="videoFrameGenerationTargetFramerate">The LSFG 3 target frame rate in frames per second, instead of a multiplier.</param>
+    /// <param name="videoFrameGenerationFlowScale">The optical flow resolution as a percentage. Defaults to 100.</param>
+    /// <param name="videoFrameGenerationPerformance">Whether to use the performance model for frame generation.</param>
     public void SetDeviceSpecificData(
         BaseItem item,
         MediaSourceInfo mediaSource,
@@ -220,7 +226,12 @@ public class MediaInfoHelper
         int? videoTrueHdrPeakBrightness = null,
         int? videoTrueHdrContrast = null,
         int? videoTrueHdrSaturation = null,
-        int? videoTrueHdrMiddleGray = null)
+        int? videoTrueHdrMiddleGray = null,
+        VideoFrameGenerationMode videoFrameGeneration = VideoFrameGenerationMode.None,
+        double? videoFrameGenerationMultiplier = null,
+        double? videoFrameGenerationTargetFramerate = null,
+        int? videoFrameGenerationFlowScale = null,
+        bool videoFrameGenerationPerformance = false)
     {
         var streamBuilder = new StreamBuilder(_mediaEncoder, _logger);
         (videoUpscalingMode, videoUpscalingWidth, videoUpscalingHeight) = GetVideoUpscalingTarget(
@@ -229,10 +240,40 @@ public class MediaInfoHelper
             videoUpscalingWidth,
             videoUpscalingHeight);
         var enableVideoUpscaling = videoUpscalingMode != VideoUpscalingMode.None;
+        var enableFrameGeneration = videoFrameGeneration != VideoFrameGenerationMode.None;
+        var enableLs1 = videoUpscalingMode is VideoUpscalingMode.Ls1Balanced or VideoUpscalingMode.Ls1Performance;
+        var user = _userManager.GetUserById(userId) ?? throw new ResourceNotFoundException();
+        if (enableFrameGeneration || enableLs1)
+        {
+            var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
+            var sourceFramerate = mediaSource.VideoStream?.ReferenceFrameRate;
+            if (!enableTranscoding || !mediaSource.SupportsTranscoding || !user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding)
+                || encodingOptions.HardwareAccelerationType != HardwareAccelerationType.nvenc || !encodingOptions.EnableHardwareEncoding
+                || !_mediaEncoder.SupportsFilter("hwupload_cuda") || (enableLs1 && !_mediaEncoder.SupportsFilter("ls1_cuda"))
+                || (enableFrameGeneration && !_mediaEncoder.SupportsFilter("lsfg_cuda"))
+                || !File.Exists(EncodingHelper.GetLosslessScalingDllPath(encodingOptions))
+                || (enableFrameGeneration && (sourceFramerate is not > 0
+                    || VideoFrameGenerationHelper.Validate(videoFrameGeneration, videoFrameGenerationMultiplier, videoFrameGenerationTargetFramerate, videoFrameGenerationFlowScale, sourceFramerate) is not null)))
+            {
+                RejectProcessingSource(mediaSource);
+                return;
+            }
+
+            var nvencProfiles = GetNvencProfiles(profile);
+            if (nvencProfiles.Length == 0)
+            {
+                RejectProcessingSource(mediaSource);
+                return;
+            }
+
+            profile = WithTranscodingProfiles(profile, nvencProfiles);
+        }
+
         if (videoTrueHdr)
         {
             var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
-            var hdrProfile = GetVideoTrueHdrProfile(mediaSource, profile, videoUpscalingMode, videoUpscalingWidth, videoUpscalingHeight);
+            var generatedRate = VideoFrameGenerationHelper.GetOutputFramerate(videoFrameGeneration, videoFrameGenerationMultiplier, videoFrameGenerationTargetFramerate, mediaSource.VideoStream?.ReferenceFrameRate);
+            var hdrProfile = GetVideoTrueHdrProfile(mediaSource, profile, videoUpscalingMode, videoUpscalingWidth, videoUpscalingHeight, (float?)generatedRate);
             videoTrueHdr = encodingOptions.HardwareAccelerationType == HardwareAccelerationType.nvenc
                 && encodingOptions.EnableHardwareEncoding
                 && _mediaEncoder.SupportsEncoder("hevc_nvenc")
@@ -241,24 +282,11 @@ public class MediaInfoHelper
             if (videoTrueHdr)
             {
                 // Restrict this request, not the shared client profile, to the HDR-capable HLS path.
-                profile = new DeviceProfile
-                {
-                    Id = profile.Id,
-                    Name = profile.Name,
-                    MaxStreamingBitrate = profile.MaxStreamingBitrate,
-                    MaxStaticBitrate = profile.MaxStaticBitrate,
-                    MusicStreamingTranscodingBitrate = profile.MusicStreamingTranscodingBitrate,
-                    MaxStaticMusicBitrate = profile.MaxStaticMusicBitrate,
-                    DirectPlayProfiles = profile.DirectPlayProfiles,
-                    TranscodingProfiles = [new TranscodingProfile(hdrProfile!) { VideoCodec = "hevc" }],
-                    ContainerProfiles = profile.ContainerProfiles,
-                    CodecProfiles = profile.CodecProfiles,
-                    SubtitleProfiles = profile.SubtitleProfiles
-                };
+                profile = WithTranscodingProfiles(profile, [new TranscodingProfile(hdrProfile!) { VideoCodec = "hevc" }]);
             }
         }
 
-        var enableVideoProcessing = enableVideoUpscaling || videoTrueHdr;
+        var enableVideoProcessing = enableVideoUpscaling || videoTrueHdr || enableFrameGeneration;
 
         var options = new MediaOptions
         {
@@ -274,6 +302,11 @@ public class MediaInfoHelper
             VideoUpscalingMode = videoUpscalingMode,
             VideoUpscalingWidth = videoUpscalingWidth,
             VideoUpscalingHeight = videoUpscalingHeight,
+            VideoFrameGeneration = videoFrameGeneration,
+            VideoFrameGenerationMultiplier = videoFrameGenerationMultiplier,
+            VideoFrameGenerationTargetFramerate = videoFrameGenerationTargetFramerate,
+            VideoFrameGenerationFlowScale = videoFrameGenerationFlowScale,
+            VideoFrameGenerationPerformance = videoFrameGenerationPerformance,
             VideoTrueHdr = videoTrueHdr,
             VideoTrueHdrPeakBrightness = videoTrueHdrPeakBrightness,
             VideoTrueHdrContrast = videoTrueHdrContrast,
@@ -287,8 +320,6 @@ public class MediaInfoHelper
             options.AudioStreamIndex = audioStreamIndex;
             options.SubtitleStreamIndex = subtitleStreamIndex;
         }
-
-        var user = _userManager.GetUserById(userId) ?? throw new ResourceNotFoundException();
 
         if (!enableDirectPlay || enableVideoProcessing)
         {
@@ -335,6 +366,12 @@ public class MediaInfoHelper
             ? streamBuilder.GetOptimalAudioStream(options)
             : streamBuilder.GetOptimalVideoStream(options);
 
+        if ((enableFrameGeneration || enableLs1) && streamInfo?.PlayMethod != PlayMethod.Transcode)
+        {
+            RejectProcessingSource(mediaSource);
+            return;
+        }
+
         if (streamInfo is not null)
         {
             streamInfo.PlaySessionId = playSessionId;
@@ -344,7 +381,11 @@ public class MediaInfoHelper
             {
                 foreach (var option in videoUpscalingOptions)
                 {
-                    streamInfo.SetOption(option.Key, option.Value);
+                    if (option.Key.StartsWith("videoUpscaling", StringComparison.Ordinal) && option.Key != "videoUpscalingMode"
+                        && (!enableLs1 || option.Key == "videoUpscalingSharpness"))
+                    {
+                        streamInfo.SetOption(option.Key, option.Value);
+                    }
                 }
             }
 
@@ -546,7 +587,12 @@ public class MediaInfoHelper
                 request.VideoTrueHdrPeakBrightness,
                 request.VideoTrueHdrContrast,
                 request.VideoTrueHdrSaturation,
-                request.VideoTrueHdrMiddleGray);
+                request.VideoTrueHdrMiddleGray,
+                request.VideoFrameGeneration,
+                request.VideoFrameGenerationMultiplier,
+                request.VideoFrameGenerationTargetFramerate,
+                request.VideoFrameGenerationFlowScale,
+                request.VideoFrameGenerationPerformance);
         }
         else
         {
@@ -708,6 +754,58 @@ public class MediaInfoHelper
         return prefix + relativePath;
     }
 
+    private static void RejectProcessingSource(MediaSourceInfo source)
+    {
+        source.SupportsDirectPlay = false;
+        source.SupportsDirectStream = false;
+        source.SupportsTranscoding = false;
+        source.TranscodingUrl = null;
+    }
+
+    private TranscodingProfile[] GetNvencProfiles(DeviceProfile profile)
+    {
+        bool SupportsNvenc(string codec) => codec.ToLowerInvariant() switch
+        {
+            "h264" => _mediaEncoder.SupportsEncoder("h264_nvenc"),
+            "hevc" or "h265" => _mediaEncoder.SupportsEncoder("hevc_nvenc"),
+            "av1" => _mediaEncoder.SupportsEncoder("av1_nvenc"),
+            _ => false
+        };
+
+        var supported = new List<TranscodingProfile>();
+        foreach (var candidate in profile.TranscodingProfiles)
+        {
+            if (candidate.Type != DlnaProfileType.Video || candidate.Context != EncodingContext.Streaming)
+            {
+                continue;
+            }
+
+            var codecs = string.Join(',', ContainerHelper.Split(candidate.VideoCodec).Where(SupportsNvenc));
+            if (codecs.Length != 0)
+            {
+                supported.Add(new TranscodingProfile(candidate) { VideoCodec = codecs });
+            }
+        }
+
+        return supported.ToArray();
+    }
+
+    private static DeviceProfile WithTranscodingProfiles(DeviceProfile profile, TranscodingProfile[] transcodingProfiles)
+        => new()
+        {
+            Id = profile.Id,
+            Name = profile.Name,
+            MaxStreamingBitrate = profile.MaxStreamingBitrate,
+            MaxStaticBitrate = profile.MaxStaticBitrate,
+            MusicStreamingTranscodingBitrate = profile.MusicStreamingTranscodingBitrate,
+            MaxStaticMusicBitrate = profile.MaxStaticMusicBitrate,
+            DirectPlayProfiles = profile.DirectPlayProfiles,
+            TranscodingProfiles = transcodingProfiles,
+            ContainerProfiles = profile.ContainerProfiles,
+            CodecProfiles = profile.CodecProfiles,
+            SubtitleProfiles = profile.SubtitleProfiles
+        };
+
     internal static (VideoUpscalingMode Mode, int? Width, int? Height) GetVideoUpscalingTarget(
         MediaSourceInfo mediaSource,
         VideoUpscalingMode mode,
@@ -725,7 +823,8 @@ public class MediaInfoHelper
             return (VideoUpscalingMode.None, null, null);
         }
 
-        var rotated = EncodingHelper.IsNvidiaVsr(mode) && Math.Abs(videoStream.Rotation ?? 0) == 90;
+        var rotated = (EncodingHelper.IsNvidiaVsr(mode) || mode is VideoUpscalingMode.Ls1Balanced or VideoUpscalingMode.Ls1Performance)
+            && Math.Abs(videoStream.Rotation ?? 0) == 90;
         var sourceWidth = (rotated ? videoStream.Height : videoStream.Width).Value;
         var sourceHeight = (rotated ? videoStream.Width : videoStream.Height).Value;
         if (EncodingHelper.IsNvidiaVsr(mode) && (sourceWidth > 1920 || sourceHeight > 1080))
@@ -775,7 +874,8 @@ public class MediaInfoHelper
         DeviceProfile profile,
         VideoUpscalingMode mode,
         int? outputWidth,
-        int? outputHeight)
+        int? outputHeight,
+        float? outputFramerate = null)
     {
         var video = mediaSource.VideoStream;
         if (video?.Width is not > 0 || video.Height is not > 0 || video.VideoRange == VideoRange.HDR
@@ -817,7 +917,7 @@ public class MediaInfoHelper
                 "main10",
                 VideoRangeType.HDR10,
                 null,
-                video.ReferenceFrameRate,
+                outputFramerate ?? video.ReferenceFrameRate,
                 null,
                 mediaSource.Timestamp,
                 false,
