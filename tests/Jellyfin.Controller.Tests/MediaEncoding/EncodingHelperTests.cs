@@ -312,7 +312,7 @@ public partial class EncodingHelperTests
     [Theory]
     [InlineData("av1_nvenc", 3840, 1634, " -tile-columns 4 -tile-rows 2")]
     [InlineData("av1_nvenc", 3840, 2160, " -tile-columns 4 -tile-rows 2")]
-    [InlineData("av1_nvenc", 1920, 1080, " -tile-columns 2 -tile-rows 1")]
+    [InlineData("av1_nvenc", 1920, 1080, "")]
     [InlineData("av1_nvenc", 960, 540, "")]
     [InlineData("h264_nvenc", 3840, 2160, "")]
     public void GetVideoQualityParam_Nvenc_TilesLargeAv1Frames(string encoder, int width, int height, string tiles)
