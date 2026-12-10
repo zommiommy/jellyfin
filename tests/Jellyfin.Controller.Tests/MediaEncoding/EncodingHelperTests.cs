@@ -301,6 +301,30 @@ public partial class EncodingHelperTests
     }
 
     [Theory]
+    [InlineData("av1_nvenc", 3840, 1634, " -tile-columns 4 -tile-rows 2")]
+    [InlineData("av1_nvenc", 3840, 2160, " -tile-columns 4 -tile-rows 2")]
+    [InlineData("av1_nvenc", 1920, 1080, " -tile-columns 2 -tile-rows 1")]
+    [InlineData("av1_nvenc", 960, 540, "")]
+    [InlineData("h264_nvenc", 3840, 2160, "")]
+    public void GetVideoQualityParam_Nvenc_TilesLargeAv1Frames(string encoder, int width, int height, string tiles)
+    {
+        var state = BuildRtxState(960, 540, width, height, VideoUpscalingMode.Fsr, false);
+        state.OutputVideoCodec = encoder.StartsWith("av1", StringComparison.Ordinal) ? "av1" : "h264";
+        var options = new EncodingOptions { HardwareAccelerationType = HardwareAccelerationType.nvenc };
+
+        var quality = CreateHelper().GetVideoQualityParam(state, encoder, options, EncoderPreset.veryfast);
+
+        if (tiles.Length == 0)
+        {
+            Assert.DoesNotContain("-tile-", quality, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(tiles, quality, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData(VideoUpscalingMode.Xbr, "xBR.glsl")]
     [InlineData(VideoUpscalingMode.SharpBilinear, "SharpBilinear.glsl")]
     [InlineData(VideoUpscalingMode.Anime4KModeA, "Anime4K_Mode_A.glsl")]

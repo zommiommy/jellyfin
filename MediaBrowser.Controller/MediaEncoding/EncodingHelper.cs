@@ -2436,6 +2436,11 @@ namespace MediaBrowser.Controller.MediaEncoding
                 param += " -svtav1-params:0 rc=1:tune=0:film-grain=0:enable-overlays=1:enable-tf=0";
             }
 
+            if (string.Equals(videoEncoder, "av1_nvenc", StringComparison.OrdinalIgnoreCase))
+            {
+                param += GetAv1NvencTileParam(state.OutputWidth, state.OutputHeight);
+            }
+
             /* Access unit too large: 8192 < 20880 error */
             if ((string.Equals(videoEncoder, "h264_vaapi", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(videoEncoder, "hevc_vaapi", StringComparison.OrdinalIgnoreCase)) &&
@@ -2445,6 +2450,37 @@ namespace MediaBrowser.Controller.MediaEncoding
             }
 
             return param;
+        }
+
+        // NVENC encodes AV1 as one tile unless told otherwise, so software decoders such as dav1d
+        // (Chrome and Firefox without hardware AV1) entropy-decode each frame on one thread and fall
+        // below real time on high-bitrate 4K. Tiles at most 1024x1088 let them decode in parallel;
+        // 4K becomes 4x2 tiles and 1080p 2x1, with power-of-two counts for NVENC's uniform tiling.
+        private static string GetAv1NvencTileParam(int? width, int? height)
+        {
+            const int MaxTileWidth = 1024;
+            const int MaxTileHeight = 1088;
+
+            if (width is not int frameWidth || height is not int frameHeight)
+            {
+                return string.Empty;
+            }
+
+            var columns = 1;
+            while (frameWidth > columns * MaxTileWidth)
+            {
+                columns *= 2;
+            }
+
+            var rows = 1;
+            while (frameHeight > rows * MaxTileHeight)
+            {
+                rows *= 2;
+            }
+
+            return columns == 1 && rows == 1
+                ? string.Empty
+                : string.Format(CultureInfo.InvariantCulture, " -tile-columns {0} -tile-rows {1}", columns, rows);
         }
 
         public bool CanStreamCopyVideo(EncodingJobInfo state, MediaStream videoStream)
